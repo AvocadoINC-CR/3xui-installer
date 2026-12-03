@@ -21,6 +21,13 @@ REALITY_PORT=""
 HY2_PORT="2443"
 TUIC_PORT="4430"
 
+# Runtime globals
+domain=""
+SSL_MODE="none"
+SSL_CERT=""
+SSL_KEY=""
+PANEL_PROTO="http"
+
 # ── Helpers ─────────────────────────────────────────────────────────────────
 log()  { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG"; }
 info() { echo -e "${G}[INFO]${NC} $1"; log "INFO: $1"; }
@@ -76,17 +83,7 @@ install_3xui() {
 read_credentials() {
     step "Panel credentials"
 
-    # Wait for panel to be ready (up to 45s)
-    local panel_port_guess
-    panel_port_guess=$(cat /tmp/3xui_panel_port 2>/dev/null || echo 2095)
-    for i in $(seq 1 45); do
-        if curl -s --max-time 2 "http://127.0.0.1:${panel_port_guess}/" >/dev/null 2>&1; then
-            break
-        fi
-        sleep 1
-    done
-
-    # Read from install-result.env
+    # Read from install-result.env first
     if [[ -f /etc/x-ui/install-result.env ]]; then
         . /etc/x-ui/install-result.env
         PANEL_PORT="${XUI_PANEL_PORT:-0}"
@@ -94,6 +91,16 @@ read_credentials() {
         PASSWORD="${XUI_PASSWORD:-}"
         API_TOKEN="${XUI_API_TOKEN:-}"
     fi
+
+    # Wait for panel to be ready on the actual port (up to 60s)
+    local wait_port="${PANEL_PORT:-2095}"
+    [[ "$wait_port" == "0" ]] && wait_port="2095"
+    for i in $(seq 1 60); do
+        if curl -s --max-time 2 "http://127.0.0.1:${wait_port}/" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+    done
 
     # Fallback: query via x-ui binary
     if [[ -z "$USERNAME" || "$PANEL_PORT" == "0" ]]; then
@@ -120,6 +127,13 @@ read_credentials() {
     if curl -sk --max-time 2 "https://127.0.0.1:${PANEL_PORT}/" >/dev/null 2>&1; then
         PANEL_PROTO="https"
     fi
+
+    # Wait until panel actually responds on detected proto
+    for i in $(seq 1 30); do
+        curl -sk --max-time 2 "${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}/" >/dev/null 2>&1 && break
+        sleep 1
+    done
+
     info "Panel: ${C}${PANEL_PORT}${NC} (${PANEL_PROTO})  User: ${C}${USERNAME}${NC}"
 }
 
@@ -128,20 +142,21 @@ api_login() {
     local cf="/tmp/3xui_cookie"
     local resp
 
-    # Retry up to 5 times with 2s delay
-    for attempt in 1 2 3 4 5; do
-        resp=$(curl -s -c "$cf" -X POST "${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}/login" \
+    # Retry up to 15 times with 2s delay
+    for attempt in $(seq 1 15); do
+        resp=$(curl -sk -c "$cf" -X POST "${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}/login" \
             -H "Content-Type: application/json" \
             -d "{\"username\":\"${USERNAME}\",\"password\":\"${PASSWORD}\"}" 2>/dev/null)
 
         if echo "$resp" | grep -q '"success":true'; then
-            info "OK!"
+            info "Авторизация OK!"
             return 0
         fi
         sleep 2
     done
 
     err "Auth failed! Response: ${resp:0:200}"
+    err "Попробуйте вручную: x-ui"
     return 1
 }
 
@@ -189,7 +204,9 @@ install_nginx() {
 setup_ssl() {
     step "SSL certificate"
 
-    local choice="1" domain=""
+    local choice="1"
+    domain=""
+    SSL_MODE="none"
     echo -e "\n${B}Метод SSL:${NC}"
     echo -e "  ${C}1${NC}. Let's Encrypt с доменом (рекомендуется)"
     echo -e "  ${C}2${NC}. Let's Encrypt IP-сертификат (автообновление ~6 дней)"
@@ -217,7 +234,7 @@ setup_ssl() {
             install_acme
             ~/.acme.sh/acme.sh --issue -d "$domain" --standalone --httpport 80 --force 2>/dev/null
             if [[ $? -ne 0 ]]; then
-                err "Cert failed for ${domain}. Use option 3."; choice=3
+                err "Не удалось выпустить сертификат для ${domain}."; choice=3; SSL_MODE="none"
             else
                 local cdir="${CERT_DIR}/${domain}"; mkdir -p "$cdir"
                 ~/.acme.sh/acme.sh --installcert -d "$domain" \
@@ -236,7 +253,7 @@ setup_ssl() {
             ~/.acme.sh/acme.sh --issue -d "$sip" --standalone --server letsencrypt \
                 --certificate-profile shortlived --days 6 --httpport 80 --force 2>/dev/null
             if [[ $? -ne 0 ]]; then
-                err "IP cert failed."; choice=3
+                err "IP cert failed."; choice=3; SSL_MODE="none"
             else
                 ~/.acme.sh/acme.sh --installcert -d "$sip" \
                     --key-file "${cdir}/privkey.pem" --fullchain-file "${cdir}/fullchain.pem" \
@@ -465,6 +482,7 @@ EOF
 setup_masking() {
     step "Site masking"
     local nginx_port; nginx_port=$(cat /tmp/3xui_nginx_port 2>/dev/null || echo 443)
+    local panel_proxy="${PANEL_PROTO:-http}://127.0.0.1:${PANEL_PORT}"
 
     if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
         # Domain masking: single server block — decoy at root, protocols proxied
@@ -576,13 +594,14 @@ EOF
 HTML
 
         local neighbor_ssl=""
+        local listen_line="listen ${nginx_port} default_server;"
         if [[ "$SSL_MODE" != "none" ]]; then
             neighbor_ssl="ssl_certificate     ${SSL_CERT};
     ssl_certificate_key ${SSL_KEY};"
         fi
         cat > /etc/nginx/sites-enabled/3xui-neighbor << EOF
 server {
-    listen ${nginx_port} default_server;
+    ${listen_line}
     server_name _;
 
     ${neighbor_ssl}
@@ -592,6 +611,25 @@ server {
 
     location / {
         try_files \$uri \$uri/ =404;
+    }
+
+    # Panel admin access via IP (no domain case)
+    location /panel/ {
+        proxy_pass ${panel_proxy}/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+    location ${SUB_PATH} {
+        proxy_pass ${panel_proxy}${SUB_PATH};
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
     }
 }
 EOF
