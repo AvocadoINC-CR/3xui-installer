@@ -190,19 +190,28 @@ setup_ssl() {
     step "SSL certificate"
 
     local choice="1" domain=""
-    echo -e "\n${B}SSL method:${NC}"
-    echo -e "  ${C}1${NC}. Let's Encrypt with domain (recommended)"
-    echo -e "  ${C}2${NC}. Let's Encrypt IP cert (auto-renews ~6 days)"
-    echo -e "  ${C}3${NC}. Skip (nginx reverse proxy only)"
-    read -rp "Choice [1]: " choice; choice="${choice:-1}"
+    echo -e "\n${B}Метод SSL:${NC}"
+    echo -e "  ${C}1${NC}. Let's Encrypt с доменом (рекомендуется)"
+    echo -e "  ${C}2${NC}. Let's Encrypt IP-сертификат (автообновление ~6 дней)"
+    echo -e "  ${C}3${NC}. Пропустить (только nginx reverse proxy)"
+    if [[ -t 0 ]]; then
+        read -rp "Выбор [1]: " choice
+    else
+        read -rp "Выбор [1]: " choice < /dev/tty || { err "Нет доступа к терминалу. Запустите: sudo bash -c \"\$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh)\""; exit 1; }
+    fi
+    choice="${choice:-1}"
 
     case "$choice" in
         1)
             while true; do
-                read -rp "Domain (e.g. panel.example.com): " domain
+                if [[ -t 0 ]]; then
+                    read -rp "Домен (например: panel.example.com): " domain
+                else
+                    read -rp "Домен (например: panel.example.com): " domain < /dev/tty || { err "Нет доступа к терминалу."; exit 1; }
+                fi
                 domain="${domain// /}"
                 [[ "$domain" =~ ^([A-Za-z0-9](-*[A-Za-z0-9])*\.)+[A-Za-z]{2,}$ ]] && break
-                echo -e "${R}Invalid domain.${NC}"
+                echo -e "${R}Неверный домен. Попробуйте снова.${NC}"
             done
             ufw allow 80/tcp >/dev/null 2>&1 || true
             install_acme
@@ -263,7 +272,13 @@ install_acme() {
 configure_nginx() {
     step "Nginx reverse proxy"
 
-    local nginx_port; read -rp "Nginx port [443]: " nginx_port; nginx_port="${nginx_port:-443}"
+    local nginx_port
+    if [[ -t 0 ]]; then
+        read -rp "Порт Nginx [443]: " nginx_port
+    else
+        read -rp "Порт Nginx [443]: " nginx_port < /dev/tty || nginx_port="443"
+    fi
+    nginx_port="${nginx_port:-443}"
     echo "$nginx_port" > /tmp/3xui_nginx_port
 
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
@@ -813,7 +828,12 @@ uninstall() {
     step "UNINSTALL"
     echo -e "${Y}Remove: panel, configs, certs, mask sites${NC}"
     echo -e "${Y}Keep: SSH, other certs, nginx/fail2ban/ufw if pre-existing${NC}"
-    read -rp "Continue? [y/N]: " c; c="${c,,}"
+    if [[ -t 0 ]]; then
+        read -rp "Продолжить? [y/N]: " c
+    else
+        read -rp "Продолжить? [y/N]: " c < /dev/tty || c="n"
+    fi
+    c="${c,,}"
     [[ "$c" == "y" ]] || { info "Cancelled."; exit 0; }
 
     systemctl stop x-ui 2>/dev/null || true
