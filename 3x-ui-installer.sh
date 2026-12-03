@@ -272,14 +272,14 @@ setup_ssl() {
             systemctl stop nginx >/dev/null 2>&1 || true
             sleep 1
             ~/.acme.sh/acme.sh --issue -d "$sip" --standalone --server letsencrypt \
-                --certificate-profile shortlived --days 6 --httpport 80 --force 2>/dev/null
+                --certificate-profile shortlived --days 6 --httpport 80 --force >/dev/null 2>&1
             if [[ $? -ne 0 ]]; then
                 err "Не удалось выпустить IP-сертификат. Переключаюсь на HTTP."
                 SSL_MODE="none"
             else
                 ~/.acme.sh/acme.sh --installcert -d "$sip" \
                     --key-file "${cdir}/privkey.pem" --fullchain-file "${cdir}/fullchain.pem" \
-                    --reloadcmd "systemctl restart x-ui" 2>/dev/null || true
+                    --reloadcmd "systemctl restart x-ui" >/dev/null 2>&1 || true
                 chmod 600 "${cdir}/privkey.pem" 2>/dev/null; chmod 644 "${cdir}/fullchain.pem" 2>/dev/null
                 SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
                 SSL_MODE="ip"
@@ -408,6 +408,23 @@ NGINX_CONF
     local ds=""
     [[ "$sn" == "_" ]] && ds=" default_server"
 
+    # Добавляем location для webBasePath панели
+    local wbp_location=""
+    if [[ -n "$panel_wbp" ]]; then
+        wbp_location="
+    # Прямой доступ к панели по webBasePath
+    location ~ ^/${panel_wbp}/?(.*) {
+        proxy_pass ${panel_proxy}/${panel_wbp}/\$1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \"upgrade\";
+    }"
+    fi
+
     cat > /etc/nginx/sites-enabled/3xui-main << NGINXEOF
 server {
     ${listen_line}${ds};
@@ -425,7 +442,7 @@ server {
 
     # Панель через Nginx
     location /panel/ {
-        proxy_pass ${panel_proxy}${proxy_base};
+        proxy_pass ${panel_proxy}${proxy_base}/;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -434,10 +451,10 @@ server {
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
     }
-
+${wbp_location}
     # Подписка
     location ${SUB_PATH} {
-        proxy_pass ${panel_proxy}${proxy_base}${SUB_PATH};
+        proxy_pass ${panel_proxy}${proxy_base}${SUB_PATH}/;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -731,12 +748,17 @@ print_summary() {
         panel_url="https://${domain}${port_part}/panel/"
         sub_url="https://${domain}${port_part}${SUB_PATH}"
     else
-        panel_url="${proto_scheme}://${sip}${port_part}/panel/"
+        # Показываем URL с webBasePath панели (если есть)
+        local wbp_display="${PANEL_BASE_PATH%/}"
+        [[ -z "$wbp_display" || "$wbp_display" == "/" ]] && wbp_display=""
+        panel_url="${proto_scheme}://${sip}${port_part}/panel${wbp_display}/"
         sub_url="${proto_scheme}://${sip}${port_part}${SUB_PATH}"
     fi
 
     echo ""
-    echo -e "  ${C}Панель:${NC}    ${USERNAME}:${PASSWORD} (порт ${PANEL_PORT})"
+    echo -e "  ${C}Логин:${NC}     ${USERNAME}"
+    echo -e "  ${C}Пароль:${NC}    ${PASSWORD}"
+    echo -e "  ${C}Порт:${NC}      ${PANEL_PORT}"
     echo -e "  ${C}URL:${NC}       ${panel_url}"
     echo -e "  ${C}Подписка:${NC}  ${sub_url}"
     echo ""
@@ -777,6 +799,9 @@ uninstall() {
     rm -f /etc/systemd/system/x-ui.service 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
 
+    # Удаляем symlink x-ui из /usr/local/bin (создаёт официальный установщик)
+    rm -f /usr/local/bin/x-ui 2>/dev/null || true
+
     # Nginx: только наши конфиги
     rm -f /etc/nginx/sites-enabled/3xui-* 2>/dev/null || true
     # Восстанавливаем оригинальный nginx.conf
@@ -790,9 +815,11 @@ uninstall() {
     # Маскировочные сайты
     rm -rf /var/www/3xui-mask /var/www/mask-* /var/www/neighbor-mask 2>/dev/null || true
 
-    # Панель и база
+    # Панель: бинарник, symlink, база, конфиги
     rm -rf "${XUI_DIR}" 2>/dev/null || true
     rm -rf /etc/x-ui 2>/dev/null || true
+    rm -f /etc/systemd/system/x-ui.service 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
 
     # Fail2ban фильтры и jail
     rm -f /etc/fail2ban/filter.d/nginx-badreq.conf /etc/fail2ban/filter.d/nginx-limit-req.conf 2>/dev/null || true
