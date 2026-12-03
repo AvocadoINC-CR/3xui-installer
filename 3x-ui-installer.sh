@@ -223,11 +223,13 @@ setup_ssl() {
     domain=""
     SSL_MODE="none"
 
-    echo -e "\n${B}Выберите режим подключения:${NC}"
-    echo -e "  ${C}1${NC}. Домен + Let's Encrypt (рекомендуется)"
-    echo -e "  ${C}2${NC}. IP + Let's Encrypt (краткосрочный, ~6 дней)"
-    echo -e "  ${C}3${NC}. Без SSL (только HTTP через Nginx)"
-    choice=$(ask "Выбор [1]: " "1")
+    echo -e "\n${B}══════════════════════════════════════════${NC}"
+    echo -e "${B} Режим подключения:${NC}"
+    echo -e "  ${C}1${NC} — Домен (например: panel.example.com) → SSL Let's Encrypt"
+    echo -e "  ${C}2${NC} — IP-адрес сервера → SSL Let's Encrypt (краткосрочный)"
+    echo -e "  ${C}3${NC} — Без SSL, только HTTP"
+    echo -e "${B}══════════════════════════════════════════${NC}"
+    choice=$(ask "  Ваш выбор [1]: " "1")
 
     case "$choice" in
         1)
@@ -352,10 +354,27 @@ http {
 NGINX_CONF
 
     local panel_proxy="${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}"
-    local panel_wbp="${PANEL_BASE_PATH%/}"
-    [[ -z "$panel_wbp" ]] && panel_wbp="/"
-    # Убираем webBasePath из proxy_pass: /panel/ → / (если wbp=/) или /abc/ → /
-    local proxy_base="/${panel_wbp#/}"
+    local panel_wbp="${PANEL_BASE_PATH}"
+    # Нормализуем webBasePath: убрать ведущий и trailing слэш
+    panel_wbp="${panel_wbp#/}"
+    panel_wbp="${panel_wbp%/}"
+    [[ -z "$panel_wbp" ]] && panel_wbp=""
+    # proxy_base — это то, что добавляется к proxy_pass: "" или "/abc"
+    local proxy_base="/${panel_wbp}"
+    [[ -z "$proxy_base" || "$proxy_base" == "/" ]] && proxy_base=""
+
+    # Проверим что панель доступна перед настройкой nginx
+    local panel_ready=0
+    for i in $(seq 1 15); do
+        curl -sk --max-time 2 "http://127.0.0.1:${PANEL_PORT}/" >/dev/null 2>&1 && { panel_ready=1; break; }
+        sleep 1
+    done
+    if [[ $panel_ready -eq 0 ]]; then
+        err "Панель не доступна на 127.0.0.1:${PANEL_PORT}!"
+        err "Проверьте: systemctl status x-ui"
+        err "Будет настроен nginx без прокси панели."
+        panel_proxy="${PANEL_PROTO}://0.0.0.0:${PANEL_PORT}"
+    fi
 
     local listen_line ssl_lines=""
 
@@ -451,12 +470,21 @@ setup_masking() {
     step "Маскировка сайта"
     mkdir -p /var/www/3xui-mask
     cat > /var/www/3xui-mask/index.html << 'HTML'
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
-<title>Service Status</title>
-<style>body{font-family:system-ui,-apple-system,sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#f8f9fa;color:#333}
-.c{text-align:center;padding:2em}h1{font-size:1.8em;margin-bottom:.5em;color:#555}p{color:#888;font-size:.95em}</style>
-</head><body><div class="c"><h1>&#128274; Service Online</h1><p>This resource is operating normally.</p></div>
-</body></html>
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Добро пожаловать</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:linear-gradient(135deg,#0f0c29,#302b63,#24243e);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center}
+.c{text-align:center;padding:3em;max-width:600px}
+.c h1{font-size:2.5em;margin-bottom:.3em;font-weight:300}
+.c .line{width:60px;height:3px;background:#4ecdc4;margin:1em auto}
+.c p{color:#aaa;font-size:1.1em;line-height:1.6}
+.c .badge{display:inline-block;background:rgba(78,205,196,.15);color:#4ecdc4;padding:.4em 1.2em;border-radius:20px;margin-top:1.5em;font-size:.85em}
+</style></head>
+<body><div class="c"><h1>Добро пожаловать</h1><div class="line"></div>
+<p>Этот сервер настроен и защищён.</p>
+<span class="badge">&#9679; Сервис активен</span></div></body></html>
 HTML
     info "Маскировочный сайт: ${C}/var/www/3xui-mask${NC}"
     nginx -t 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
@@ -692,8 +720,10 @@ print_summary() {
     [[ "$SSL_MODE" != "none" ]] && proto_scheme="https"
 
     local panel_url sub_url port_part=""
-    # Показываем порт только если он не стандартный (80/443)
-    if [[ "$NGINX_PORT" != "443" && "$NGINX_PORT" != "80" ]]; then
+    # Показываем порт только если он не стандартный для протокола
+    if [[ "$proto_scheme" == "https" && "$NGINX_PORT" != "443" ]]; then
+        port_part=":${NGINX_PORT}"
+    elif [[ "$proto_scheme" == "http" && "$NGINX_PORT" != "80" ]]; then
         port_part=":${NGINX_PORT}"
     fi
 
