@@ -10,13 +10,15 @@ R='\033[0;31m'; G='\033[0;32m'; Y='\033[1;33m'; B='\033[0;34m'
 C='\033[0;36m'; M='\033[0;35m'; NC='\033[0m'
 
 # ── Глобальные переменные ──────────────────────────────────────────────────
+INSTALLER_PATH="/usr/local/bin/3xui-installer"
 XUI_DIR="/usr/local/x-ui"
 XUI_BIN="${XUI_DIR}/x-ui"
+XUI_DB="/etc/x-ui/x-ui.db"
 CERT_DIR="/root/cert"
 LOG="/var/log/3xui-installer.log"
 SUB_PATH="/sub"
 
-# Порты протоколов (для итогового вывода)
+# Порты протоколов
 REALITY_PORT=""
 HY2_PORT="2443"
 TUIC_PORT="4430"
@@ -27,16 +29,18 @@ SSL_MODE="none"
 SSL_CERT=""
 SSL_KEY=""
 PANEL_PROTO="http"
+PANEL_PORT=""
+USERNAME=""
+PASSWORD=""
 PANEL_BASE_PATH="/"
+NGINX_PORT="443"
 
 # ── Вспомогательные функции ─────────────────────────────────────────────────
 log()  { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG"; }
-info() { echo -e "${G}[INFO]${NC} $1"; log "INFO: $1"; }
-warn() { echo -e "${Y}[WARN]${NC} $1"; log "WARN: $1"; }
-err()  { echo -e "${R}[ERR]${NC} $1"; log "ERR: $1"; }
-step() { echo -e "\n${C}══════════════════════════════════════════${NC}
-${C} $1${NC}
-${C}══════════════════════════════════════════${NC}"; log "=== $1 ==="; }
+info() { echo -e "${G}[OK]${NC} $1"; log "INFO: $1"; }
+warn() { echo -e "${Y}[!]${NC}  $1"; log "WARN: $1"; }
+err()  { echo -e "${R}[✗]${NC}  $1"; log "ERR: $1"; }
+step() { echo -e "\n${C}══════════════════════════════════════════${NC}\n${C} $1${NC}\n${C}══════════════════════════════════════════${NC}"; log "=== $1 ==="; }
 
 check_root() { [[ $EUID -eq 0 ]] || { err "Нужен root! Запустите через sudo."; exit 1; }; }
 
@@ -53,15 +57,28 @@ ask() {
     echo "${var:-$default}"
 }
 
-gen_uuid() { cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16; }
+gen_uuid() { cat /proc/sys/kernel/random/uuid 2>/dev/null || python3 -c "import uuid;print(uuid.uuid4())" 2>/dev/null || openssl rand -hex 16 | sed 's/\(.\{8\}\)\(.\{4\}\)\(.\{4\}\)\(.\{4\}\)/\1-\2-\3-\4-/'; }
 gen_hex()  { openssl rand -hex "${1:-8}"; }
-gen_pass() { openssl rand -base64 16 | tr -dc 'a-zA-Z0-9' | head -c "${1:-16}"; }
+gen_pass() { openssl rand -base64 32 | tr -dc 'a-zA-Z0-9' | head -c "${1:-16}"; }
 
 get_ip() {
+    local ip
     for u in "https://api4.ipify.org" "https://ipv4.icanhazip.com" "https://v4.api.ipinfo.io/ip"; do
-        local ip; ip=$(curl -s --max-time 3 "$u" 2>/dev/null | tr -d '[:space:]')
+        ip=$(curl -4 -s --max-time 4 "$u" 2>/dev/null | tr -d '[:space:]')
         [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && { echo "$ip"; return; }
-    done; echo "UNKNOWN"
+    done
+    ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}'
+}
+
+save_installer() {
+    local self="$0"
+    if [[ -f "$self" ]]; then
+        cp -f "$self" "$INSTALLER_PATH" 2>/dev/null || true
+    else
+        local url="https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh"
+        curl -sSfL "$url" -o "$INSTALLER_PATH" 2>/dev/null || true
+    fi
+    chmod +x "$INSTALLER_PATH" 2>/dev/null || true
 }
 
 # ── 1. Базовые пакеты ──────────────────────────────────────────────────────
@@ -69,15 +86,18 @@ install_base() {
     step "Установка базовых пакетов"
     if command -v apt-get &>/dev/null; then
         apt-get update -qq >/dev/null 2>&1
-        apt-get install -y -qq curl wget tar cron socat ca-certificates openssl gnupg2 ufw >/dev/null 2>&1
+        apt-get install -y -qq curl wget tar cron socat ca-certificates openssl gnupg2 ufw sqlite3 >/dev/null 2>&1
     elif command -v dnf &>/dev/null; then
-        dnf install -y -q epel-release curl wget tar cronie socat ca-certificates openssl gnupg2 >/dev/null 2>&1
+        dnf install -y -q epel-release curl wget tar cronie socat ca-certificates openssl gnupg2 sqlite >/dev/null 2>&1
     elif command -v yum &>/dev/null; then
-        yum install -y -q epel-release curl wget tar cronie socat ca-certificates openssl gnupg2 >/dev/null 2>&1
+        yum install -y -q epel-release curl wget tar cronie socat ca-certificates openssl gnupg2 sqlite >/dev/null 2>&1
     elif command -v pacman &>/dev/null; then
-        pacman -Sy --noconfirm --quiet curl wget tar cronie socat ca-certificates openssl gnupg2 >/dev/null 2>&1
+        pacman -Sy --noconfirm --quiet curl wget tar cronie socat ca-certificates openssl gnupg2 sqlite >/dev/null 2>&1
     elif command -v apk &>/dev/null; then
-        apk add --no-cache --quiet curl wget tar cronie socat ca-certificates openssl gnupg2 >/dev/null 2>&1
+        apk add --no-cache --quiet curl wget tar cronie socat ca-certificates openssl gnupg2 sqlite >/dev/null 2>&1
+    fi
+    if ! command -v sqlite3 &>/dev/null; then
+        err "sqlite3 не установлен — протоколы не будут настроены автоматически."
     fi
 }
 
@@ -97,41 +117,43 @@ install_3xui() {
 read_credentials() {
     step "Учётные данные панели"
 
-    PANEL_PORT=""; USERNAME=""; PASSWORD=""; API_TOKEN=""; PANEL_BASE_PATH="/"
+    PANEL_PORT=""; USERNAME=""; PASSWORD=""; PANEL_BASE_PATH="/"
     if [[ -f /etc/x-ui/install-result.env ]]; then
-        # shellcheck disable=SC1091
-        . /etc/x-ui/install-result.env
+        . /etc/x-ui/install-result.env 2>/dev/null || true
         PANEL_PORT="${XUI_PANEL_PORT:-0}"
         USERNAME="${XUI_USERNAME:-}"
         PASSWORD="${XUI_PASSWORD:-}"
-        API_TOKEN="${XUI_API_TOKEN:-}"
+        PANEL_BASE_PATH="${XUI_WEB_BASE_PATH:-/}"
     fi
 
+    # Ждём запуска панели
     local wait_port="${PANEL_PORT:-2095}"
-    [[ "$wait_port" == "0" ]] && wait_port="2095"
+    [[ "$wait_port" == "0" || -z "$wait_port" ]] && wait_port="2095"
     info "Ожидание запуска панели..."
-    for i in $(seq 1 60); do
+    for i in $(seq 1 30); do
         curl -sk --max-time 2 "http://127.0.0.1:${wait_port}/" >/dev/null 2>&1 && break
         sleep 1
     done
 
+    # Пробуем прочитать из CLI
     if [[ -z "$USERNAME" || -z "$PASSWORD" || ! "$PANEL_PORT" =~ ^[0-9]+$ || "$PANEL_PORT" == "0" ]]; then
-        USERNAME=$(${XUI_BIN} setting -show true 2>/dev/null | awk -F': ' '/username:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
-        PASSWORD=$(${XUI_BIN} setting -show true 2>/dev/null | awk -F': ' '/password:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
-        PANEL_PORT=$(${XUI_BIN} setting -show true 2>/dev/null | awk -F': ' '/port:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
-        PANEL_BASE_PATH=$(${XUI_BIN} setting -show true 2>/dev/null | awk -F': ' '/webBasePath:|basePath:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
+        local show; show=$(${XUI_BIN} setting -show true 2>/dev/null || true)
+        [[ -z "$USERNAME" ]] && USERNAME=$(echo "$show" | awk -F': ' '/username:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
+        [[ -z "$PASSWORD" ]] && PASSWORD=$(echo "$show" | awk -F': ' '/password:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
+        [[ ! "$PANEL_PORT" =~ ^[0-9]+$ || "$PANEL_PORT" == "0" ]] && PANEL_PORT=$(echo "$show" | awk -F': ' '/^port:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
+        PANEL_BASE_PATH=$(echo "$show" | awk -F': ' '/webBasePath:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
     fi
 
     [[ -z "$USERNAME" ]] && USERNAME="admin_$(gen_pass 8)"
     [[ -z "$PASSWORD" ]] && PASSWORD="$(gen_pass 16)"
     [[ "$PANEL_PORT" =~ ^[0-9]+$ ]] || PANEL_PORT=$(shuf -i 10000-60000 -n 1)
-    [[ -z "$PANEL_BASE_PATH" ]] && PANEL_BASE_PATH="/"
+    [[ -z "$PANEL_BASE_PATH" || "$PANEL_BASE_PATH" == "/" ]] && PANEL_BASE_PATH="/"
 
     echo ""
     echo -e "${B}Настройка панели:${NC}"
     local new_port
-    new_port=$(ask "  Введите порт панели [${PANEL_PORT}]: " "$PANEL_PORT")
-    if [[ "$new_port" =~ ^[0-9]+$ ]] && [[ "$new_port" -ge 1 ]] && [[ "$new_port" -le 65535 ]]; then
+    new_port=$(ask "  Порт панели [${PANEL_PORT}]: " "$PANEL_PORT")
+    if [[ "$new_port" =~ ^[0-9]+$ ]] && (( new_port >= 1 && new_port <= 65535 )); then
         PANEL_PORT="$new_port"
     else
         warn "Некорректный порт, оставляю ${PANEL_PORT}."
@@ -141,70 +163,21 @@ read_credentials() {
     ${XUI_BIN} setting -username "$USERNAME" -password "$PASSWORD" -port "$PANEL_PORT" >/dev/null 2>&1 || true
     systemctl restart x-ui >/dev/null 2>&1 || true
 
+    # Ждём готовности панели
     PANEL_PROTO="http"
-    for i in $(seq 1 45); do
+    for i in $(seq 1 30); do
         if curl -sk --max-time 2 "https://127.0.0.1:${PANEL_PORT}/" >/dev/null 2>&1; then PANEL_PROTO="https"; break; fi
         if curl -s  --max-time 2 "http://127.0.0.1:${PANEL_PORT}/"  >/dev/null 2>&1; then PANEL_PROTO="http";  break; fi
         sleep 1
     done
 
-    local bp
-    bp=$(${XUI_BIN} setting -show true 2>/dev/null | awk -F': ' '/webBasePath:|basePath:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
-    [[ -n "$bp" ]] && PANEL_BASE_PATH="$bp"
-    [[ "$PANEL_BASE_PATH" != /* ]] && PANEL_BASE_PATH="/${PANEL_BASE_PATH}"
-    [[ "$PANEL_BASE_PATH" != */ ]] && PANEL_BASE_PATH="${PANEL_BASE_PATH}/"
-
-    if [[ -z "$API_TOKEN" ]]; then
-        API_TOKEN=$(${XUI_BIN} setting -show true 2>/dev/null | awk -F': ' '/apiToken:/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
-        [[ -z "$API_TOKEN" ]] && API_TOKEN=$(gen_hex 32)
-    fi
-
-    info "Панель: ${C}${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}${PANEL_BASE_PATH}${NC}"
-    info "Логин: ${C}${USERNAME}${NC}"
+    info "Панель: ${C}${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}${NC}"
+    info "Логин: ${C}${USERNAME}${NC} / Пароль: ${C}${PASSWORD}${NC}"
 }
 
-# ── 4. Авторизация в API панели ────────────────────────────────────────────
-api_login() {
-    local cf="/tmp/3xui_cookie"
-    local resp try_proto base body code
-
-    systemctl is-active --quiet x-ui 2>/dev/null || systemctl restart x-ui >/dev/null 2>&1 || true
-    rm -f "$cf"
-
-    for attempt in $(seq 1 25); do
-        for try_proto in "$PANEL_PROTO" http https; do
-            base="${try_proto}://127.0.0.1:${PANEL_PORT}"
-            # Попытка 1: JSON
-            resp=$(curl -sk -c "$cf" -b "$cf" --max-time 6 -w "\n%{http_code}" \
-                -X POST "${base}${PANEL_BASE_PATH}login" \
-                -H "Content-Type: application/json" \
-                -d "{\"username\":\"${USERNAME}\",\"password\":\"${PASSWORD}\"}" 2>/dev/null) || resp=""
-            code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
-            if echo "$body" | grep -q '"success"[[:space:]]*:[[:space:]]*true'; then
-                PANEL_PROTO="$try_proto"; info "Авторизация в API успешна (${PANEL_PROTO}, попытка ${attempt})"; return 0
-            fi
-            # Попытка 2: form-urlencoded
-            resp=$(curl -sk -c "$cf" -b "$cf" --max-time 6 -w "\n%{http_code}" \
-                -X POST "${base}${PANEL_BASE_PATH}login" \
-                -d "username=${USERNAME}&password=${PASSWORD}" 2>/dev/null) || resp=""
-            code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
-            if echo "$body" | grep -q '"success"[[:space:]]*:[[:space:]]*true'; then
-                PANEL_PROTO="$try_proto"; info "Авторизация в API успешна (${PANEL_PROTO}, попытка ${attempt})"; return 0
-            fi
-        done
-        [[ $((attempt % 5)) -eq 0 ]] && warn "Ожидание API панели... (${attempt}/25, последний HTTP: ${code:-?})"
-        sleep 2
-    done
-
-    err "Не удалось авторизоваться в API панели (порт ${PANEL_PORT}, логин ${USERNAME})"
-    err "Последний ответ: HTTP ${code:-?} ${body:0:200}"
-    err "Проверьте вручную: x-ui settings"
-    return 1
-}
-
-# ── 5. IP blocking ─────────────────────────────────────────────────────────
+# ── 4. Блокировка IP-диапазонов ────────────────────────────────────────────
 block_ips() {
-    step "IP blocking (ufw)"
+    step "Блокировка IP-диапазонов (ufw)"
     ufw default deny incoming >/dev/null 2>&1
     ufw default allow outgoing >/dev/null 2>&1
     ufw allow 22/tcp >/dev/null 2>&1
@@ -220,11 +193,11 @@ block_ips() {
     done
 }
 
-# ── 6. Nginx install ───────────────────────────────────────────────────────
+# ── 5. Установка Nginx ─────────────────────────────────────────────────────
 install_nginx() {
-    step "Nginx"
+    step "Установка Nginx"
     if command -v nginx &>/dev/null; then
-        info "3x-ui уже установлен."; return 0
+        info "Nginx уже установлен."; return 0
     fi
     if command -v apt-get &>/dev/null; then
         apt-get install -y -qq nginx >/dev/null 2>&1
@@ -242,7 +215,7 @@ install_nginx() {
     info "Nginx установлен."
 }
 
-# ── 7. SSL ─────────────────────────────────────────────────────────────────
+# ── 6. SSL ─────────────────────────────────────────────────────────────────
 setup_ssl() {
     step "Настройка SSL"
 
@@ -252,7 +225,7 @@ setup_ssl() {
 
     echo -e "\n${B}Выберите режим подключения:${NC}"
     echo -e "  ${C}1${NC}. Домен + Let's Encrypt (рекомендуется)"
-    echo -e "  ${C}2${NC}. IP + Let's Encrypt (краткосрочный, автообновление ~6 дней)"
+    echo -e "  ${C}2${NC}. IP + Let's Encrypt (краткосрочный, ~6 дней)"
     echo -e "  ${C}3${NC}. Без SSL (только HTTP через Nginx)"
     choice=$(ask "Выбор [1]: " "1")
 
@@ -266,20 +239,22 @@ setup_ssl() {
             done
             ufw allow 80/tcp >/dev/null 2>&1 || true
             install_acme
+            systemctl stop x-ui >/dev/null 2>&1 || true
             ~/.acme.sh/acme.sh --issue -d "$domain" --standalone --httpport 80 --force 2>/dev/null
             if [[ $? -ne 0 ]]; then
-                err "Не удалось выпустить сертификат для ${domain}. Переключаюсь на режим без SSL."
+                err "Не удалось выпустить сертификат для ${domain}. Переключаюсь на HTTP."
                 SSL_MODE="none"
             else
                 local cdir="${CERT_DIR}/${domain}"; mkdir -p "$cdir"
                 ~/.acme.sh/acme.sh --installcert -d "$domain" \
                     --key-file "${cdir}/privkey.pem" --fullchain-file "${cdir}/fullchain.pem" \
-                    --reloadcmd "systemctl restart x-ui" 2>/dev/null
-                chmod 600 "${cdir}/privkey.pem"; chmod 644 "${cdir}/fullchain.pem"
+                    --reloadcmd "systemctl restart x-ui" 2>/dev/null || true
+                chmod 600 "${cdir}/privkey.pem" 2>/dev/null; chmod 644 "${cdir}/fullchain.pem" 2>/dev/null
                 SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
                 SSL_MODE="domain"
                 info "SSL выпущен для ${C}${domain}${NC}"
             fi
+            systemctl start x-ui >/dev/null 2>&1 || true
             ;;
         2)
             local sip; sip=$(get_ip)
@@ -287,32 +262,34 @@ setup_ssl() {
             ufw allow 80/tcp >/dev/null 2>&1 || true
             install_acme
             local cdir="${CERT_DIR}/ip"; mkdir -p "$cdir"
+            systemctl stop x-ui >/dev/null 2>&1 || true
             ~/.acme.sh/acme.sh --issue -d "$sip" --standalone --server letsencrypt \
                 --certificate-profile shortlived --days 6 --httpport 80 --force 2>/dev/null
             if [[ $? -ne 0 ]]; then
-                err "Не удалось выпустить IP-сертификат. Переключаюсь на режим без SSL."
+                err "Не удалось выпустить IP-сертификат. Переключаюсь на HTTP."
                 SSL_MODE="none"
             else
                 ~/.acme.sh/acme.sh --installcert -d "$sip" \
                     --key-file "${cdir}/privkey.pem" --fullchain-file "${cdir}/fullchain.pem" \
                     --reloadcmd "systemctl restart x-ui" 2>/dev/null || true
-                chmod 600 "${cdir}/privkey.pem"; chmod 644 "${cdir}/fullchain.pem"
+                chmod 600 "${cdir}/privkey.pem" 2>/dev/null; chmod 644 "${cdir}/fullchain.pem" 2>/dev/null
                 SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
-                SSL_MODE="ip"; SSL_DOMAIN="$sip"; domain=""
+                SSL_MODE="ip"
                 info "IP-сертификат выпущен для ${C}${sip}${NC}"
             fi
+            systemctl start x-ui >/dev/null 2>&1 || true
             ;;
         3)
             SSL_MODE="none"
             warn "SSL пропущен. Будет использоваться HTTP."
             ;;
         *)
-            warn "Неверный выбор, использую режим без SSL."
+            warn "Неверный выбор, использую HTTP."
             SSL_MODE="none"
             ;;
     esac
 
-    if [[ "$SSL_MODE" != "none" && ( -z "$SSL_CERT" || ! -f "$SSL_CERT" ) ]]; then
+    if [[ "$SSL_MODE" != "none" && ( -z "${SSL_CERT:-}" || ! -f "${SSL_CERT:-}" ) ]]; then
         warn "Сертификаты недоступны — переключаюсь на HTTP."
         SSL_MODE="none"; SSL_CERT=""; SSL_KEY=""
     fi
@@ -322,21 +299,22 @@ install_acme() {
     command -v ~/.acme.sh/acme.sh &>/dev/null || {
         curl -sSfL https://get.acme.sh | sh >/dev/null 2>&1
     }
-    ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1
+    ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
 }
 
-# ── 8. Nginx config ────────────────────────────────────────────────────────
+# ── 7. Nginx config ────────────────────────────────────────────────────────
 configure_nginx() {
     step "Настройка Nginx reverse proxy"
 
-    local nginx_port
-    nginx_port=$(ask "Порт Nginx [443]: " "443")
-    [[ "$nginx_port" =~ ^[0-9]+$ ]] || nginx_port="443"
-    echo "$nginx_port" > /tmp/3xui_nginx_port
+    NGINX_PORT=$(ask "Порт Nginx [443]: " "443")
+    [[ "$NGINX_PORT" =~ ^[0-9]+$ ]] || NGINX_PORT="443"
+
+    # Открываем порт Nginx в ufw
+    ufw allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
 
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
+    mkdir -p /etc/nginx/sites-enabled
 
-    # ── nginx.conf ──
     cat > /etc/nginx/nginx.conf << 'NGINX_CONF'
 user www-data;
 worker_processes auto;
@@ -350,14 +328,11 @@ http {
     types_hash_max_size 2048; server_tokens off; client_max_body_size 16M;
     include /etc/nginx/mime.types; default_type application/octet-stream;
     access_log /var/log/nginx/access.log;
-    error_log /var/log/nginx/error.log warn;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers on;
-    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
     ssl_session_timeout 1d; ssl_session_cache shared:SSL:10m; ssl_session_tickets off;
     add_header X-Frame-Options DENY always;
     add_header X-Content-Type-Options nosniff always;
-    add_header X-XSS-Protection "1; mode=block" always;
     gzip on; gzip_vary on; gzip_proxied any; gzip_comp_level 6;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml;
     limit_req_zone $binary_remote_addr zone=general:10m rate=10r/s;
@@ -366,290 +341,55 @@ http {
 }
 NGINX_CONF
 
-    local sip; sip=$(get_ip)
-
-    # ── Decide: SSL or plain ──
-    local listen_line
-    if [[ "$SSL_MODE" == "none" ]]; then
-        listen_line="listen ${nginx_port}"
-    else
-        listen_line="listen ${nginx_port} ssl http2"
-    fi
-
-    local ssl_cert_line=""
-    local ssl_key_line=""
-    if [[ "$SSL_MODE" != "none" ]]; then
-        ssl_cert_line="ssl_certificate     ${SSL_CERT};"
-        ssl_key_line="ssl_certificate_key ${SSL_KEY};"
-    fi
-
-    # Panel proxy protocol (http or https)
     local panel_proxy="${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}"
-    local panel_proxy_ssl=""
-    if [[ "$PANEL_PROTO" == "https" ]]; then
-        panel_proxy_ssl="proxy_ssl_verify off;"
+    local listen_line ssl_lines=""
+
+    if [[ "$SSL_MODE" != "none" && -n "${SSL_CERT:-}" && -f "${SSL_CERT:-}" ]]; then
+        listen_line="listen ${NGINX_PORT} ssl http2"
+        ssl_lines="ssl_certificate     ${SSL_CERT};\n    ssl_certificate_key ${SSL_KEY};"
+    else
+        listen_line="listen ${NGINX_PORT}"
     fi
 
-    # ── Main server block (panel + all protocols) ──
-    # When no domain: skip main block entirely. Decoy (default_server) catches all IP requests.
-    # Panel is only accessible via 127.0.0.1 for API/admin.
-    # When domain: main block serves panel + protocols, decoy serves at root.
-    if [[ -n "$domain" ]]; then
-        cat > /etc/nginx/sites-enabled/3xui-main << EOF
-server {
-    ${listen_line};
-    server_name ${domain};
-
-    ${ssl_cert_line}
-    ${ssl_key_line}
-    ${panel_proxy_ssl}
-
-    # Panel
-    location / {
-        proxy_pass ${panel_proxy};
+    # Генерируем location-блоки для протоколов через nginx
+    local proto_locations=""
+    local -A proto_ports=([xhttp]=2444 [vless]=2445 [trojan]=2446 [vmess]=2447 [ss]=2448 [mtproto]=2449)
+    for path in xhttp vless trojan vmess ss mtproto; do
+        proto_locations+="
+    location /${path} {
+        proxy_pass http://127.0.0.1:${proto_ports[$path]}/${path};
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
+        proxy_set_header Connection \"upgrade\";
+    }"
+    done
 
-    # Subscription
-    location ${SUB_PATH} {
-        proxy_pass ${panel_proxy}${SUB_PATH};
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+    # Основной серверный блок — панель + протоколы + маскировка
+    # Работает и с доменом, и без (server_name _)
+    local sn="${domain:-_}"
+    local ds=""
+    [[ "$sn" == "_" ]] && ds=" default_server"
 
-    # XHTTP
-    location /xhttp {
-        proxy_pass http://127.0.0.1:2444/xhttp;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-
-    # VLESS-WS
-    location /vless {
-        proxy_pass http://127.0.0.1:2445/vless;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-
-    # Trojan-gRPC
-    location /trojan {
-        proxy_pass http://127.0.0.1:2446/trojan;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-
-    # VMess-WS
-    location /vmess {
-        proxy_pass http://127.0.0.1:2447/vmess;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-
-    # Shadowsocks-WS
-    location /ss {
-        proxy_pass http://127.0.0.1:2448/ss;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-
-    # MTProto-WS
-    location /mtproto {
-        proxy_pass http://127.0.0.1:2449/mtproto;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-
-    # Hide panel paths
-    location ~ ^/(x-ui|xui|login) {
-        proxy_pass ${panel_proxy}\$uri;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-
-    location ~ /\. { deny all; access_log off; log_not_found off; }
-}
-EOF
-    fi
-
-    # HTTP → HTTPS redirect (only with valid SSL + domain)
-    if [[ "$SSL_MODE" != "none" && -n "$domain" && -f "$SSL_CERT" ]]; then
-        cat > /etc/nginx/sites-enabled/3xui-http-redirect << EOF
+    cat > /etc/nginx/sites-enabled/3xui-main << NGINXEOF
 server {
-    listen 80;
-    server_name ${domain:-_};
-    location /.well-known/acme-challenge/ { root /var/www/acme-challenge; auth_basic off; }
-    location / { return 301 https://\$host\$request_uri; }
-}
-EOF
-        mkdir -p /var/www/acme-challenge
-    fi
+    ${listen_line}${ds};
+    server_name ${sn};
 
-    nginx -t 2>&1 && { systemctl reload nginx; info "Nginx перезагружен!"; } || { err "Ошибка конфигурации Nginx!"; nginx -t; exit 1; }
-}
+    $(echo -e "${ssl_lines}")
 
-# ── 9. Masking ─────────────────────────────────────────────────────────────
-setup_masking() {
-    step "Маскировка сайта"
-    local nginx_port; nginx_port=$(cat /tmp/3xui_nginx_port 2>/dev/null || echo 443)
-    local panel_proxy="${PANEL_PROTO:-http}://127.0.0.1:${PANEL_PORT}"
-
-    if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
-        # Domain masking: single server block — decoy at root, protocols proxied
-        local md="/var/www/mask-${domain}"; mkdir -p "$md"
-        cat > "$md/index.html" << 'HTML'
-<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8">
-<title>Welcome</title>
-<style>body{font-family:sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#1a1a2e;color:#eee}
-.container{text-align:center}h1{font-size:2em;margin-bottom:.5em}p{color:#aaa}</style>
-</head><body><div class="container"><h1>🌐 Welcome</h1><p>This server is configured and protected.</p></div>
-</body></html>
-HTML
-        # Single unified server block: decoy at root, protocols proxied
-        cat > /etc/nginx/sites-enabled/3xui-mask << EOF
-server {
-    listen ${nginx_port};
-    server_name ${domain};
-
-    root ${md};
-    index index.html;
-
-    # Decoy at root — masks the panel
-    location / {
-        try_files \$uri \$uri/ =404;
-    }
-
-    # Subscription — proxy to panel
-    location ${SUB_PATH} {
-        proxy_pass ${panel_proxy}${SUB_PATH};
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-
-    # Protocol paths — proxy through
-    location /xhttp {
-        proxy_pass http://127.0.0.1:2444/xhttp;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-    location /vless {
-        proxy_pass http://127.0.0.1:2445/vless;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-    location /trojan {
-        proxy_pass http://127.0.0.1:2446/trojan;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-    location /vmess {
-        proxy_pass http://127.0.0.1:2447/vmess;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-    location /ss {
-        proxy_pass http://127.0.0.1:2448/ss;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-    location /mtproto {
-        proxy_pass http://127.0.0.1:2449/mtproto;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-    # Panel admin — accessible via /x-ui etc
-    location ~ ^/(x-ui|xui|login) {
-        proxy_pass ${panel_proxy}\$uri;
-        proxy_set_header Host \$host; proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-    location ~ /\. { deny all; access_log off; log_not_found off; }
-}
-EOF
-        info "Маскировочный сайт: ${C}${md}${NC}"
-        nginx -t 2>&1 && systemctl reload nginx >/dev/null 2>&1
-    else
-        # Домен не указан: decoy как default_server, основной блок не создаётся
-        # All IP-based requests go to decoy. Panel accessible only via 127.0.0.1
-        warn "Домен не указан — использую маскировочный сайт по умолчанию."
-        mkdir -p /var/www/neighbor-mask
-        cat > /var/www/neighbor-mask/index.html << 'HTML'
-<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Service Unavailable</title>
-<style>body{font-family:Arial;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#f5f5f5}
-.container{text-align:center;padding:2em}h1{color:#333}</style></head>
-<body><div class="container"><h1>🔒 Service Unavailable</h1><p>This resource is temporarily unavailable.</p></div>
-</body></html>
-HTML
-
-        local neighbor_ssl=""
-        local listen_line="listen ${nginx_port} default_server;"
-        if [[ "$SSL_MODE" != "none" ]]; then
-            neighbor_ssl="ssl_certificate     ${SSL_CERT};
-    ssl_certificate_key ${SSL_KEY};"
-        fi
-        cat > /etc/nginx/sites-enabled/3xui-neighbor << EOF
-server {
-    ${listen_line}
-    server_name _;
-
-    ${neighbor_ssl}
-
-    root /var/www/neighbor-mask;
+    # Маскировка: статика по умолчанию
+    root /var/www/3xui-mask;
     index index.html;
 
     location / {
         try_files \$uri \$uri/ =404;
     }
 
-    # Panel admin access via IP (no domain case)
+    # Панель через Nginx
     location /panel/ {
         proxy_pass ${panel_proxy}/;
         proxy_set_header Host \$host;
@@ -660,6 +400,8 @@ server {
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
     }
+
+    # Подписка
     location ${SUB_PATH} {
         proxy_pass ${panel_proxy}${SUB_PATH};
         proxy_set_header Host \$host;
@@ -667,266 +409,343 @@ server {
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
     }
+${proto_locations}
+
+    location ~ /\. { deny all; access_log off; log_not_found off; }
+}
+NGINXEOF
+
+    # HTTP→HTTPS redirect при наличии SSL + домена
+    if [[ "$SSL_MODE" != "none" && -n "$domain" && -n "${SSL_CERT:-}" ]]; then
+        cat > /etc/nginx/sites-enabled/3xui-http-redirect << EOF
+server {
+    listen 80;
+    server_name ${domain};
+    location /.well-known/acme-challenge/ { root /var/www/acme-challenge; }
+    location / { return 301 https://\$host\$request_uri; }
 }
 EOF
-        info "Маскировочный сайт: ${C}/var/www/neighbor-mask${NC}"
-        nginx -t 2>&1 && systemctl reload nginx >/dev/null 2>&1
+        mkdir -p /var/www/acme-challenge
     fi
+
+    nginx -t 2>&1 && { systemctl reload nginx; info "Nginx перезагружен."; } || { err "Ошибка конфигурации Nginx!"; nginx -t; }
 }
 
-# ── 10. Protocols via API ──────────────────────────────────────────────────
+# ── 8. Маскировка ──────────────────────────────────────────────────────────
+setup_masking() {
+    step "Маскировка сайта"
+    mkdir -p /var/www/3xui-mask
+    cat > /var/www/3xui-mask/index.html << 'HTML'
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<title>Service Status</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;background:#f8f9fa;color:#333}
+.c{text-align:center;padding:2em}h1{font-size:1.8em;margin-bottom:.5em;color:#555}p{color:#888;font-size:.95em}</style>
+</head><body><div class="c"><h1>&#128274; Service Online</h1><p>This resource is operating normally.</p></div>
+</body></html>
+HTML
+    info "Маскировочный сайт: ${C}/var/www/3xui-mask${NC}"
+    nginx -t 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
+}
+
+# ── 9. Создание протоколов через SQLite ────────────────────────────────────
 configure_protocols() {
     step "Настройка 9 протоколов"
 
-    local cf="/tmp/3xui_cookie"
+    if ! command -v sqlite3 &>/dev/null; then
+        err "sqlite3 не найден! Настройте протоколы вручную через веб-панель."
+        return 1
+    fi
+
+    if [[ ! -f "$XUI_DB" ]]; then
+        err "База данных ${XUI_DB} не найдена. Убедитесь, что 3x-ui установлен."
+        return 1
+    fi
+
+    # Останавливаем панель для безопасной записи в БД
+    systemctl stop x-ui >/dev/null 2>&1 || true
+    sleep 1
+
     local real_ip; real_ip=$(get_ip)
     REALITY_PORT=$(shuf -i 10000-60000 -n 1)
     local vuuid; vuuid=$(gen_uuid)
     local huuid; huuid=$(gen_uuid)
-    local tuuuid; tuuuid=$(gen_uuid)
+    local tuuid; tuuid=$(gen_uuid)
     local tpass; tpass=$(gen_pass 16)
     local spass; spass=$(gen_pass 16)
     local tupass; tupass=$(gen_pass 16)
     local rsk; rsk=$(gen_hex 2)
 
-    # Get reality public key
-    local rpub
-    rpub=$(${XUI_BIN} reality -keypair 2>/dev/null | grep 'Public key:' | awk '{print $NF}')
-    [[ -z "$rpub" ]] && rpub="X25519_PLACEHOLDER"
+    # Reality keypair
+    local rprivate="" rpub=""
+    local kp; kp=$(${XUI_BIN} x25519 2>/dev/null || true)
+    rprivate=$(echo "$kp" | grep -i 'private' | awk '{print $NF}')
+    rpub=$(echo "$kp" | grep -i 'public' | awk '{print $NF}')
+    [[ -z "$rprivate" ]] && { rprivate=""; rpub=""; warn "Не удалось сгенерировать Reality keypair"; }
 
-    local s_cert="${SSL_CERT:-/dev/null}"
-    local s_key="${SSL_KEY:-/dev/null}"
+    local s_cert="${SSL_CERT:-}"
+    local s_key="${SSL_KEY:-}"
+    local sni="${domain:-www.google.com}"
 
-    # API helper
-    api_post() {
-        curl -s -b "$cf" -X POST "${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}${1}" \
-            -H "Content-Type: application/json" -d "$2" 2>/dev/null
-    }
+    # Создаём таблицу inbounds если вдруг не существует
+    sqlite3 "$XUI_DB" "CREATE TABLE IF NOT EXISTS inbounds (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER DEFAULT 1,
+        up INTEGER DEFAULT 0,
+        down INTEGER DEFAULT 0,
+        total INTEGER DEFAULT 0,
+        remark TEXT,
+        enable INTEGER DEFAULT 1,
+        expiry_time INTEGER DEFAULT 0,
+        listen TEXT DEFAULT '',
+        port INTEGER,
+        protocol TEXT,
+        settings TEXT,
+        stream_settings TEXT,
+        tag TEXT DEFAULT '',
+        sniffing TEXT DEFAULT '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]}',
+        allocate TEXT DEFAULT '{\"strategy\":\"always\",\"refresh\":5,\"concurrency\":3}'
+    );" 2>/dev/null
+
+    # Удаляем все старые inbound-ы от нашего установщика
+    sqlite3 "$XUI_DB" "DELETE FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || true
 
     add_inbound() {
-        local name="$1" port="$2" proto="$3" listen="$4" settings="$5" stream="$6" remark="$7"
-        local inbound="{\"listen\":\"${listen}\",\"port\":${port},\"protocol\":\"${proto}\",\"settings\":${settings},\"streamSettings\":${stream},\"tag\":\"in-${proto}\",\"sniffing\":{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]},\"remark\":\"${remark}\"}"
-        local result; result=$(api_post "/api/inbound/add" "$inbound")
-        if echo "$result" | grep -q '"success":true'; then
-            info "  ${M}${name}${NC} ✓"
+        local remark="$1" port="$2" proto="$3" listen_addr="$4" settings="$5" stream="$6" tag="$7"
+        sqlite3 "$XUI_DB" "INSERT INTO inbounds (user_id, remark, enable, listen, port, protocol, settings, stream_settings, tag, sniffing)
+            VALUES (1, '${remark}', 1, '${listen_addr}', ${port}, '${proto}', '${settings}', '${stream}', '${tag}',
+            '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]}');" 2>/dev/null
+        if [[ $? -eq 0 ]]; then
+            info "  ${M}${remark}${NC} ✓ (порт ${port})"
         else
-            warn "  ${name}: ${result:0:120}"
+            err "  ${remark}: не удалось добавить"
         fi
     }
 
     # 1. REALITY (direct TCP, XTLS)
-    info "REALITY (direct TCP)..."
-    add_inbound "REALITY" "$REALITY_PORT" "vless" "0.0.0.0" \
-        "{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"reality-user\"}],\"decryption\":\"none\"}" \
-        "{\"network\":\"tcp\",\"tcpSettings\":{\"header\":{\"type\":\"none\"}},\"security\":\"tls\",\"tlsSettings\":{\"alpn\":[\"http/1.1\",\"h2\"],\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"realitySettings\":{\"show\":false,\"dest\":\"${real_ip}:443\",\"xver\":0,\"serverNames\":[\"${domain:-www.google.com}\"],\"privateKey\":\"\",\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"],\"settings\":{\"publicKey\":\"${rpub}\",\"shortId\":\"${rsk}\",\"serverName\":\"${domain:-www.google.com}\",\"spiderX\":\"/\"}}}}}" \
-        "REALITY-Vision"
+    local reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"reality@3xui\"}],\"decryption\":\"none\",\"fallbacks\":[]}"
+    local reality_stream="{\"network\":\"tcp\",\"security\":\"reality\",\"externalProxy\":[],\"realitySettings\":{\"show\":false,\"xver\":0,\"dest\":\"${sni}:443\",\"serverNames\":[\"${sni}\"],\"privateKey\":\"${rprivate}\",\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false,\"header\":{\"type\":\"none\"}}}"
+    add_inbound "REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "3xui-installer-reality"
 
     # 2. Hysteria2 (direct QUIC)
-    info "Hysteria2 (direct QUIC)..."
-    add_inbound "Hysteria2" "$HY2_PORT" "hysteria" "0.0.0.0" \
-        "{\"clients\":[{\"password\":\"${huuid}\",\"email\":\"hysteria2-user\"}],\"up_mbps\":100,\"down_mbps\":100,\"ignore_bandwidth\":false,\"obfs\":{\"type\":\"salamander\",\"password\":\"hy2-$(gen_pass 12)\"},\"recv_window_conn\":5242880,\"recv_window_client_min\":3145728,\"recv_window_client_max\":10485760,\"disable_udp_cache\":false,\"keep_alive_period\":30,\"handshake_timeout\":15,\"idle_timeout\":30,\"delta_conn_keep_alive_time\":15,\"version\":2}" \
-        "{\"network\":\"tcp\",\"security\":\"tls\",\"tlsSettings\":{\"alpn\":[\"h3\",\"http/1.1\"],\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}}]}}" \
-        "Hysteria2"
+    local hy2_settings="{\"clients\":[{\"password\":\"${huuid}\",\"email\":\"hy2@3xui\"}]}"
+    local hy2_stream="{\"network\":\"kcp\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"\",\"minVersion\":\"1.2\",\"maxVersion\":\"1.3\",\"cipherSuites\":\"\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]}}"
+    if [[ -n "$s_cert" && -f "$s_cert" ]]; then
+        add_inbound "Hysteria2" "$HY2_PORT" "hysteria2" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
+    else
+        warn "  Hysteria2 пропущен — нет SSL-сертификата (нужен для QUIC)"
+    fi
 
     # 3. XHTTP (via nginx)
-    info "XHTTP (via nginx)..."
-    add_inbound "XHTTP" "2444" "vless" "127.0.0.1" \
-        "{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"xhttp-user\"}]}" \
-        "{\"network\":\"xhttp\",\"security\":\"tls\",\"tlsSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}]},\"xhttpSettings\":{\"host\":\"${domain:-}\",\"path\":\"/xhttp\",\"mode\":\"packet-uplink\",\"maxUploadSpeed\":100,\"maxUploadSpeedBps\":104857600,\"maxDownloadSpeed\":100,\"maxDownloadSpeedBps\":104857600}}}" \
-        "XHTTP"
+    local xhttp_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"xhttp@3xui\"}],\"decryption\":\"none\"}"
+    local xhttp_stream="{\"network\":\"xhttp\",\"security\":\"none\",\"xhttpSettings\":{\"path\":\"/xhttp\"}}"
+    add_inbound "XHTTP" "2444" "vless" "127.0.0.1" "$xhttp_settings" "$xhttp_stream" "3xui-installer-xhttp"
 
     # 4. VLESS-WS (via nginx)
-    info "VLESS-WS (via nginx)..."
-    add_inbound "VLESS-WS" "2445" "vless" "127.0.0.1" \
-        "{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vless-ws-user\"}]}" \
-        "{\"network\":\"ws\",\"security\":\"tls\",\"tlsSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}]},\"wsSettings\":{\"path\":\"/vless\",\"headers\":{}}}}" \
-        "VLESS-WebSocket"
+    local vlessws_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vless-ws@3xui\"}],\"decryption\":\"none\"}"
+    local vlessws_stream="{\"network\":\"ws\",\"security\":\"none\",\"wsSettings\":{\"path\":\"/vless\",\"headers\":{}}}"
+    add_inbound "VLESS-WebSocket" "2445" "vless" "127.0.0.1" "$vlessws_settings" "$vlessws_stream" "3xui-installer-vless-ws"
 
     # 5. Trojan-gRPC (via nginx)
-    info "Trojan-gRPC (via nginx)..."
-    add_inbound "Trojan-gRPC" "2446" "trojan" "127.0.0.1" \
-        "{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"trojan-grpc-user\"}]}" \
-        "{\"network\":\"grpc\",\"security\":\"tls\",\"tlsSettings\":{\"alpn\":[\"h2\"],\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}]},\"grpcSettings\":{\"serviceName\":\"trojan\"}}}" \
-        "Trojan-gRPC"
+    local trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"trojan@3xui\"}],\"fallbacks\":[]}"
+    local trojan_stream="{\"network\":\"grpc\",\"security\":\"none\",\"grpcSettings\":{\"serviceName\":\"trojan\"}}"
+    add_inbound "Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "3xui-installer-trojan"
 
     # 6. VMess-WS (via nginx)
-    info "VMess-WS (via nginx)..."
-    add_inbound "VMess-WS" "2447" "vmess" "127.0.0.1" \
-        "{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess-ws-user\"}]}" \
-        "{\"network\":\"ws\",\"security\":\"tls\",\"tlsSettings\":{\"alpn\":[\"h2\",\"http/1.1\"],\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}]},\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}}" \
-        "VMess-WebSocket"
+    local vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]}"
+    local vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}"
+    add_inbound "VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
 
-    # 7. Shadowsocks-WS (via nginx)
-    info "Shadowsocks-WS (via nginx)..."
-    add_inbound "Shadowsocks-WS" "2448" "shadowsocks" "127.0.0.1" \
-        "{\"clients\":[{\"password\":\"${spass}\",\"email\":\"ss-ws-user\",\"method\":\"aes-256-gcm\"}],\"network\":\"tcp,udp\",\"method\":\"aes-256-gcm\",\"password\":\"${spass}\"}" \
-        "{\"network\":\"ws\",\"security\":\"tls\",\"tlsSettings\":{\"alpn\":[\"http/1.1\"],\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}]},\"wsSettings\":{\"path\":\"/ss\",\"headers\":{}}}}" \
-        "Shadowsocks-WebSocket"
+    # 7. Shadowsocks (via nginx)
+    local ss_settings="{\"clients\":[{\"password\":\"${spass}\",\"email\":\"ss@3xui\",\"method\":\"aes-256-gcm\"}],\"network\":\"tcp,udp\",\"method\":\"aes-256-gcm\",\"password\":\"${spass}\"}"
+    local ss_stream="{\"network\":\"ws\",\"security\":\"none\",\"wsSettings\":{\"path\":\"/ss\",\"headers\":{}}}"
+    add_inbound "Shadowsocks-WS" "2448" "shadowsocks" "127.0.0.1" "$ss_settings" "$ss_stream" "3xui-installer-ss"
 
     # 8. TUIC (direct QUIC)
-    info "TUIC (direct QUIC)..."
-    add_inbound "TUIC" "$TUIC_PORT" "tuic" "0.0.0.0" \
-        "{\"clients\":[{\"uuid\":\"${tuuuid}\",\"password\":\"${tupass}\",\"email\":\"tuic-user\"}],\"zero_rtt_handshake\":true,\"auth_timeout\":\"15s\",\"conn_gc_interval\":\"30s\",\"push_timeout\":\"15s\",\"heartbeat_interval\":\"30s\",\"disable_sni\":false,\"disable_alpn\":false}" \
-        "{\"network\":\"udp\",\"security\":\"tls\",\"tlsSettings\":{\"alpn\":[\"h3\"],\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}}]}}" \
-        "TUIC"
+    local tuic_settings="{\"clients\":[{\"uuid\":\"${tuuid}\",\"password\":\"${tupass}\",\"email\":\"tuic@3xui\"}]}"
+    local tuic_stream="{\"network\":\"kcp\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]}}"
+    if [[ -n "$s_cert" && -f "$s_cert" ]]; then
+        add_inbound "TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "$tuic_stream" "3xui-installer-tuic"
+    else
+        warn "  TUIC пропущен — нет SSL-сертификата (нужен для QUIC)"
+    fi
 
-    # 9. MTProto-WS (via nginx)
-    info "MTProto-WS (via nginx)..."
-    local mtsecret="ee$(gen_hex 16)$(echo -n "${domain:-example.com}" | xxd -p 2>/dev/null | tr -d '\n' || echo "")"
-    add_inbound "MTProto-WS" "2449" "mtproto" "127.0.0.1" \
-        "{\"clients\":[{\"secret\":\"${mtsecret}\",\"email\":\"mtproto-ws-user\",\"tag\":\"\"}],\"tag\":\"\",\"network\":\"tcp\"}" \
-        "{\"network\":\"ws\",\"security\":\"tls\",\"tlsSettings\":{\"alpn\":[\"http/1.1\"],\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}]},\"wsSettings\":{\"path\":\"/mtproto\",\"headers\":{}}}}" \
-        "MTProto-WebSocket"
+    # 9. MTProto (via nginx)
+    local mtsecret; mtsecret="ee$(gen_hex 16)"
+    local mt_settings="{\"users\":[{\"secret\":\"${mtsecret}\",\"email\":\"mtproto@3xui\"}]}"
+    local mt_stream="{\"network\":\"ws\",\"security\":\"none\",\"wsSettings\":{\"path\":\"/mtproto\",\"headers\":{}}}"
+    add_inbound "MTProto-WS" "2449" "mtproto" "127.0.0.1" "$mt_settings" "$mt_stream" "3xui-installer-mtproto"
 
-    # Open ports in ufw
-    info "Opening ports in ufw..."
-    ufw allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 && info "  Open: ${REALITY_PORT}/tcp (REALITY)"
-    ufw allow "${HY2_PORT}/tcp" >/dev/null 2>&1 && info "  Open: ${HY2_PORT}/tcp (Hysteria2)"
-    ufw allow "${TUIC_PORT}/udp" >/dev/null 2>&1 && info "  Open: ${TUIC_PORT}/udp (TUIC)"
+    # Открываем порты в ufw
+    ufw allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
+    ufw allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
+    if [[ -n "$s_cert" && -f "$s_cert" ]]; then
+        ufw allow "${HY2_PORT}/udp" >/dev/null 2>&1 || true
+        ufw allow "${TUIC_PORT}/udp" >/dev/null 2>&1 || true
+    fi
 
-    # Restart panel
-    systemctl restart x-ui >/dev/null 2>&1 || true
+    # Запускаем панель
+    systemctl start x-ui >/dev/null 2>&1 || true
     sleep 2
-    info "All protocols configured!"
+
+    local count; count=$(sqlite3 "$XUI_DB" "SELECT COUNT(*) FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || echo 0)
+    info "Создано протоколов: ${C}${count}${NC}"
 }
 
-# ── 11. Fail2Ban ───────────────────────────────────────────────────────────
+# ── 10. Fail2Ban ───────────────────────────────────────────────────────────
 install_fail2ban() {
-    step "Fail2Ban"
-    if command -v fail2ban-server &>/dev/null && systemctl is-active --quiet fail2ban 2>/dev/null; then
-        info "Already running."; return 0
-    fi
-    if command -v apt-get &>/dev/null; then
-        apt-get install -y -qq fail2ban >/dev/null 2>&1
-    elif command -v dnf &>/dev/null; then
-        dnf install -y -q fail2ban >/dev/null 2>&1
-    elif command -v yum &>/dev/null; then
-        yum install -y -q fail2ban >/dev/null 2>&1
-    elif command -v pacman &>/dev/null; then
-        pacman -Sy --noconfirm --quiet fail2ban >/dev/null 2>&1
-    elif command -v apk &>/dev/null; then
-        apk add --no-cache --quiet fail2ban >/dev/null 2>&1
+    step "Установка Fail2Ban"
+    if ! command -v fail2ban-server &>/dev/null; then
+        if command -v apt-get &>/dev/null; then
+            apt-get install -y -qq fail2ban >/dev/null 2>&1
+        elif command -v dnf &>/dev/null; then
+            dnf install -y -q fail2ban >/dev/null 2>&1
+        elif command -v yum &>/dev/null; then
+            yum install -y -q fail2ban >/dev/null 2>&1
+        fi
     fi
     systemctl enable fail2ban >/dev/null 2>&1
     systemctl start fail2ban >/dev/null 2>&1
 
     cat > /etc/fail2ban/jail.local << 'JAIL'
 [DEFAULT]
-bantime = 3600; findtime = 600; maxretry = 5
-banaction = ufw; backend = auto; ignoreip = 127.0.0.1/8 ::1
+bantime = 3600
+findtime = 600
+maxretry = 5
+banaction = ufw
+backend = auto
+ignoreip = 127.0.0.1/8 ::1
 
 [sshd]
-enabled = true; port = ssh; filter = sshd
-logpath = /var/log/auth.log; maxretry = 3; bantime = 7200; findtime = 300
-
-[x-ui-panel]
-enabled = true; port = http,https; filter = x-ui-panel
-logpath = /var/log/nginx/access.log; maxretry = 10; bantime = 3600; findtime = 300
+enabled = true
+port = ssh
+filter = sshd
+logpath = /var/log/auth.log
+maxretry = 3
+bantime = 7200
 
 [nginx-badreq]
-enabled = true; port = http,https; filter = nginx-badreq
-logpath = /var/log/nginx/error.log; maxretry = 10; bantime = 1800; findtime = 300
+enabled = true
+port = http,https
+filter = nginx-badreq
+logpath = /var/log/nginx/access.log
+maxretry = 10
+bantime = 1800
 
 [nginx-limit-req]
-enabled = true; port = http,https; filter = nginx-limit-req
-logpath = /var/log/nginx/error.log; maxretry = 5; bantime = 1800; findtime = 120
+enabled = true
+port = http,https
+filter = nginx-limit-req
+logpath = /var/log/nginx/error.log
+maxretry = 5
+bantime = 1800
 JAIL
 
     mkdir -p /etc/fail2ban/filter.d
 
-    cat > /etc/fail2ban/filter.d/x-ui-panel.conf << 'FILTER'
-[Definition]
-failregex = ^<HOST> .* "(POST|GET) .*/login.*" (401|403) .*$
-            ^<HOST> .* "(POST|GET) .*/api.*login.*" (401|403) .*$
-ignoreregex =
-[Init]
-datepattern = ^[^\[]*
-FILTER
-
     cat > /etc/fail2ban/filter.d/nginx-badreq.conf << 'FILTER'
 [Definition]
-failregex = ^<HOST> -.*"(GET|POST|HEAD)" .*(\.(php|asp|aspx|jsp|txt|exe)$|\.env|wp-login|wp-admin|administrator)
-            ^<HOST> -.*"(GET|POST|HEAD)" .*(<|>|%3C|%3E|\.%2e|union.*select|select.*from|insert.*into)
+failregex = ^<HOST> -.*"(GET|POST|HEAD)" .*(\.(php|asp|aspx|jsp|exe)$|\.env|wp-login|wp-admin)
 ignoreregex =
-[Init]
-datepattern = ^[^\[]*
 FILTER
 
     cat > /etc/fail2ban/filter.d/nginx-limit-req.conf << 'FILTER'
 [Definition]
-failregex = ^ \[error\] .* limit .* for .*, client: <HOST>,
-            ^ <HOST> .* "GET .*" 403 .*$
+failregex = ^\s*\[error\] .* limiting requests, .* client: <HOST>,
 ignoreregex =
-[Init]
-datepattern = ^[^\[]*
 FILTER
 
     systemctl restart fail2ban >/dev/null 2>&1
-    info "Fail2Ban: активны 4 jail (SSH, панель, Nginx-badreq, Nginx-limit)"
+    info "Fail2Ban: активны jail-ы (SSH, Nginx)"
 }
 
-# ── 12. Summary ────────────────────────────────────────────────────────────
+# ── 11. Итоговая информация ────────────────────────────────────────────────
 print_summary() {
-    step "Done!"
+    step "Установка завершена!"
     local sip; sip=$(get_ip)
-    local np; np=$(cat /tmp/3xui_nginx_port 2>/dev/null || echo 443)
+
+    local proto_scheme="http"
+    [[ "$SSL_MODE" != "none" ]] && proto_scheme="https"
+
+    local panel_url sub_url
+    if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
+        panel_url="https://${domain}:${NGINX_PORT}/panel/"
+        sub_url="https://${domain}:${NGINX_PORT}${SUB_PATH}"
+    else
+        panel_url="${proto_scheme}://${sip}:${NGINX_PORT}/panel/"
+        sub_url="${proto_scheme}://${sip}:${NGINX_PORT}${SUB_PATH}"
+    fi
+    # Убираем :443 из URL
+    panel_url="${panel_url/:443\//:\/}"
+    sub_url="${sub_url/:443\//:\/}"
 
     echo ""
-    echo -e "  ${C}Панель:${NC}    ${USERNAME}:${PASSWORD}@${PANEL_PORT}"
-    if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
-        echo -e "  ${C}URL:${NC}        https://${domain}"
-        echo -e "  ${C}Подписка:${NC}  https://${domain}${SUB_PATH}"
-    else
-        echo -e "  ${C}URL:${NC}        ${PANEL_PROTO}://${sip}:${np}"
-        echo -e "  ${C}Подписка:${NC}  ${PANEL_PROTO}://${sip}:${np}${SUB_PATH}"
-    fi
+    echo -e "  ${C}Панель:${NC}    ${USERNAME}:${PASSWORD} (порт ${PANEL_PORT})"
+    echo -e "  ${C}URL:${NC}       ${panel_url}"
+    echo -e "  ${C}Подписка:${NC}  ${sub_url}"
     echo ""
     echo -e "  ${C}Протоколы:${NC}"
-    echo -e "    REALITY       → direct TCP (port ${REALITY_PORT})"
-    echo -e "    Hysteria2     → direct QUIC (${HY2_PORT})"
-    echo -e "    TUIC          → direct QUIC (${TUIC_PORT})"
-    echo -e "    XHTTP         → nginx /xhttp"
-    echo -e "    VLESS-WS      → nginx /vless"
-    echo -e "    Trojan-gRPC   → nginx /trojan"
-    echo -e "    VMess-WS      → nginx /vmess"
-    echo -e "    Shadowsocks   → nginx /ss"
-    echo -e "    MTProto       → nginx /mtproto"
+    echo -e "    REALITY       → прямой TCP   (порт ${REALITY_PORT})"
+    [[ -n "${SSL_CERT:-}" && -f "${SSL_CERT:-}" ]] && echo -e "    Hysteria2     → прямой QUIC  (порт ${HY2_PORT})"
+    echo -e "    XHTTP         → nginx /${C}xhttp${NC}"
+    echo -e "    VLESS-WS      → nginx /${C}vless${NC}"
+    echo -e "    Trojan-gRPC   → nginx /${C}trojan${NC}"
+    echo -e "    VMess-WS      → nginx /${C}vmess${NC}"
+    echo -e "    Shadowsocks   → nginx /${C}ss${NC}"
+    [[ -n "${SSL_CERT:-}" && -f "${SSL_CERT:-}" ]] && echo -e "    TUIC          → прямой QUIC  (порт ${TUIC_PORT})"
+    echo -e "    MTProto       → nginx /${C}mtproto${NC}"
     echo ""
-    echo -e "  ${C}Команды:${NC}   x-ui  |  systemctl {start|stop|restart} nginx  |  fail2ban-client status  |  ufw status"
-    echo -e "  ${C}Удаление:${NC}  bash ${0} --uninstall"
+    echo -e "  ${C}Команды:${NC}"
+    echo -e "    x-ui                                    — меню панели"
+    echo -e "    systemctl {start|stop|restart} nginx    — управление Nginx"
+    echo -e "    fail2ban-client status                  — статус Fail2Ban"
+    echo -e "    ufw status                              — статус файрвола"
+    echo ""
+    echo -e "  ${C}Удаление:${NC}  sudo 3xui-installer --uninstall"
     echo ""
 }
 
-# ── Uninstall ──────────────────────────────────────────────────────────────
+# ── Удаление ───────────────────────────────────────────────────────────────
 uninstall() {
     step "Удаление 3x-ui"
-    echo -e "${Y}Будет удалено: панель, конфиги, сертификаты, маскировочные сайты${NC}"
-    echo -e "${Y}Сохранится: SSH, другие сертификаты, nginx/fail2ban/ufw если были установлены ранее${NC}"
-    if [[ -t 0 ]]; then
-        read -rp "Продолжить? [y/N]: " c
-    else
-        read -rp "Продолжить? [y/N]: " c < /dev/tty || c="n"
-    fi
+    echo -e "${Y}Будет удалено:${NC} панель, конфиги nginx (3xui-*), сертификаты, маскировочные сайты"
+    echo -e "${G}Сохранится:${NC}  SSH, другие сертификаты, Nginx/Fail2Ban/ufw (если были установлены ранее)"
+    local c
+    c=$(ask "Продолжить? [y/N]: " "n")
     c="${c,,}"
     [[ "$c" == "y" ]] || { info "Отменено."; exit 0; }
 
+    # Останавливаем и удаляем 3x-ui
     systemctl stop x-ui 2>/dev/null || true
     systemctl disable x-ui 2>/dev/null || true
     rm -f /etc/systemd/system/x-ui.service 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
 
+    # Nginx: только наши конфиги
     rm -f /etc/nginx/sites-enabled/3xui-* 2>/dev/null || true
-    rm -rf "${CERT_DIR}" 2>/dev/null || true
-    rm -rf /var/www/mask-* /var/www/neighbor-mask 2>/dev/null || true
-    rm -rf "${XUI_DIR}" 2>/dev/null || true
-    rm -f /etc/x-ui/install-result.env 2>/dev/null || true
-    rm -f /etc/fail2ban/filter.d/x-ui-panel.conf /etc/fail2ban/filter.d/nginx-badreq.conf /etc/fail2ban/filter.d/nginx-limit-req.conf 2>/dev/null || true
-    rm -f /tmp/3xui_* 2>/dev/null || true
-
     systemctl reload nginx 2>/dev/null || true
 
+    # Сертификаты (только наш каталог)
+    rm -rf "${CERT_DIR}" 2>/dev/null || true
+
+    # Маскировочные сайты
+    rm -rf /var/www/3xui-mask /var/www/mask-* /var/www/neighbor-mask 2>/dev/null || true
+
+    # Панель и база
+    rm -rf "${XUI_DIR}" 2>/dev/null || true
+    rm -rf /etc/x-ui 2>/dev/null || true
+
+    # Fail2ban фильтры
+    rm -f /etc/fail2ban/filter.d/nginx-badreq.conf /etc/fail2ban/filter.d/nginx-limit-req.conf 2>/dev/null || true
+    systemctl restart fail2ban 2>/dev/null || true
+
+    # Лог и временные файлы
+    rm -f /tmp/3xui_* 2>/dev/null || true
+
+    # Собственная копия
+    rm -f "$INSTALLER_PATH" 2>/dev/null || true
+
     info "3x-ui полностью удалён."
-    info "SSH, другие сертификаты и системные настройки сохранены."
+    info "SSH, Nginx, Fail2Ban и другие системные сервисы — не тронуты."
 }
 
 # ── Main ───────────────────────────────────────────────────────────────────
@@ -943,23 +762,17 @@ main() {
     install_base
     install_3xui
     read_credentials
-    if ! api_login; then
-        warn "Авторизация в API не удалась сейчас — продолжаю установку."
-        warn "Протоколы попробую настроить после настройки Nginx/SSL."
-    fi
     block_ips
     install_nginx
     setup_ssl
     configure_nginx
     setup_masking
-
-    if api_login; then
-        configure_protocols
-    else
-        warn "Не удалось авторизоваться в API. Настройте протоколы вручную через веб-панель или команду x-ui."
-    fi
-
+    configure_protocols
     install_fail2ban
+
+    # Сохраняем копию установщика на сервер
+    save_installer
+
     print_summary
 }
 
