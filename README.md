@@ -32,7 +32,6 @@
 ## ⚡ Установка
 
 ```bash
-# Скачай и запусти
 curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh -o 3x-ui-installer.sh
 chmod +x 3x-ui-installer.sh
 sudo bash 3x-ui-installer.sh
