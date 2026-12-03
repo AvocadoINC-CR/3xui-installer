@@ -5,10 +5,10 @@
 ## 🚀 Возможности
 
 - **Автоматическая установка** 3x-ui панели
-- **9 протоколов** настроены из коробки:
+- **9 протоколов** настроены из коробки (через SQLite):
   - REALITY (XTLS) — прямой TCP
-  - Hysteria2 (QUIC) — прямой UDP
-  - TUIC (QUIC) — прямой UDP
+  - Hysteria2 (QUIC) — прямой UDP (требует SSL)
+  - TUIC (QUIC) — прямой UDP (требует SSL)
   - XHTTP — через Nginx
   - VLESS-WS — через Nginx
   - Trojan-gRPC — через Nginx
@@ -17,10 +17,10 @@
   - MTProto-WS — через Nginx
 - **Nginx reverse proxy** — панель скрыта, наружу светится только Nginx
 - **SSL сертификат** — Let's Encrypt (домен или IP)
-- **Маскировка сайта** — свой сайт с доменом или decoy-сайт
+- **Маскировка сайта** — decoy-сайт по умолчанию
 - **Блокировка IP-диапазонов** через ufw (12 диапазонов)
-- **Fail2ban** — 4 jail-а (SSH, Panel, Nginx-badreq, Nginx-limit)
-- **Полное удаление** — панель, подписка, сертификаты, настройки
+- **Fail2ban** — 2 jail-а (SSH, Nginx)
+- **Полное удаление** — панель, подписка, конфиги, сертификаты
 
 ## 📋 Требования
 
@@ -37,22 +37,21 @@ sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/3xui-
 
 ## 🛠 Процесс установки
 
-При запуске скрипт интерактивно запросит:
+Скрипт запускается интерактивно и запрашивает:
 
-1. **Метод SSL**:
-   - Let's Encrypt с доменом (рекомендуется)
-   - Let's Encrypt IP-сертификат (автообновление ~6 дней)
-   - Пропустить (только Nginx reverse proxy)
-
-2. **Домен** (если выбран SSL с доменом)
-
-3. **Порт Nginx** (по умолчанию 443)
+1. **Порт панели 3x-ui** (можно оставить предложенный)
+2. **Режим подключения**:
+   - Домен + Let's Encrypt (рекомендуется)
+   - IP + Let's Encrypt (краткосрочный, ~6 дней)
+   - Без SSL (только HTTP через Nginx)
+3. **Домен** (если выбран режим с доменом)
+4. **Порт Nginx** (по умолчанию 443)
 
 После установки скрипт покажет:
 - Логин и пароль от панели
-- URL панели
+- URL панели (через `/panel/`)
+- URL подписки
 - Порты протоколов
-- Подписку
 
 ## 🌐 Протоколы
 
@@ -76,10 +75,10 @@ sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/3xui-
 ## 🗑 Удаление
 
 ```bash
-sudo bash 3x-ui-installer.sh --uninstall
+sudo 3xui-installer --uninstall
 ```
 
-Удаляет: панель, подписку, конфиги Nginx, сертификаты, маски-сайты.
+Удаляет: панель, подписку, конфиги Nginx, сертификаты, маски-сайты, логи.
 **НЕ трогает**: SSH, другие сертификаты, Nginx (если был), Fail2Ban (если был), ufw.
 
 ## 📁 Конфигурационные файлы
@@ -88,12 +87,11 @@ sudo bash 3x-ui-installer.sh --uninstall
 |------|----------|
 | `/etc/nginx/sites-enabled/3xui-main` | Nginx конфиг |
 | `/etc/fail2ban/jail.local` | Fail2Ban конфиг |
-| `/etc/fail2ban/filter.d/x-ui-panel.conf` | Фильтр панели |
 | `/etc/fail2ban/filter.d/nginx-badreq.conf` | Фильтр Nginx |
 | `/etc/fail2ban/filter.d/nginx-limit-req.conf` | Фильтр rate limit |
 | `/root/cert/` | SSL сертификаты |
-| `/var/www/mask-*` | Маскировочные сайты |
-| `/etc/x-ui/install-result.env` | Данные установки |
+| `/var/www/3xui-mask` | Маскировочный сайт |
+| `/etc/x-ui/` | Данные панели |
 
 ## 🔧 Управление
 
@@ -113,17 +111,9 @@ ufw status
 
 ## 📝 Примечания
 
-- Все протоколы настраиваются через API панели автоматически
+- Все протоколы настраиваются **напрямую через SQLite** базу панели
 - REALITY, Hysteria2, TUIC — на прямых портах (невозможно через Nginx)
 - Остальные 6 протоколов — через Nginx на один порт
-- Маскировочный сайт можно заменить своим контентом
+- Маскировочный сайт — decoy по умолчанию
 - IP-диапазоны блокируются через ufw
-
-## 📄 Лицензия
-
-GPL-3.0
-
-## 🙏 Благодарности
-
-- [3x-ui](https://github.com/MHSanaei/3x-ui) — панель управления
-- [Xray-core](https://github.com/XTLS/Xray-core) — ядро прокси
+- IP-сертификаты Let's Encrypt живут ~6 дней и обновляются автоматически

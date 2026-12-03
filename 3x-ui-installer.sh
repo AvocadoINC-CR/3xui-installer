@@ -240,6 +240,8 @@ setup_ssl() {
             ufw allow 80/tcp >/dev/null 2>&1 || true
             install_acme
             systemctl stop x-ui >/dev/null 2>&1 || true
+            systemctl stop nginx >/dev/null 2>&1 || true
+            sleep 1
             ~/.acme.sh/acme.sh --issue -d "$domain" --standalone --httpport 80 --force 2>/dev/null
             if [[ $? -ne 0 ]]; then
                 err "Не удалось выпустить сертификат для ${domain}. Переключаюсь на HTTP."
@@ -254,6 +256,7 @@ setup_ssl() {
                 SSL_MODE="domain"
                 info "SSL выпущен для ${C}${domain}${NC}"
             fi
+            systemctl start nginx >/dev/null 2>&1 || true
             systemctl start x-ui >/dev/null 2>&1 || true
             ;;
         2)
@@ -262,7 +265,10 @@ setup_ssl() {
             ufw allow 80/tcp >/dev/null 2>&1 || true
             install_acme
             local cdir="${CERT_DIR}/ip"; mkdir -p "$cdir"
+            # Останавливаем всё, что занимает порт 80
             systemctl stop x-ui >/dev/null 2>&1 || true
+            systemctl stop nginx >/dev/null 2>&1 || true
+            sleep 1
             ~/.acme.sh/acme.sh --issue -d "$sip" --standalone --server letsencrypt \
                 --certificate-profile shortlived --days 6 --httpport 80 --force 2>/dev/null
             if [[ $? -ne 0 ]]; then
@@ -277,6 +283,7 @@ setup_ssl() {
                 SSL_MODE="ip"
                 info "IP-сертификат выпущен для ${C}${sip}${NC}"
             fi
+            systemctl start nginx >/dev/null 2>&1 || true
             systemctl start x-ui >/dev/null 2>&1 || true
             ;;
         3)
@@ -315,6 +322,9 @@ configure_nginx() {
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
     mkdir -p /etc/nginx/sites-enabled
 
+    # Сохраняем оригинальный nginx.conf для восстановления при удалении
+    [[ ! -f /etc/nginx/nginx.conf.orig ]] && cp -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.orig 2>/dev/null || true
+
     cat > /etc/nginx/nginx.conf << 'NGINX_CONF'
 user www-data;
 worker_processes auto;
@@ -342,6 +352,11 @@ http {
 NGINX_CONF
 
     local panel_proxy="${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}"
+    local panel_wbp="${PANEL_BASE_PATH%/}"
+    [[ -z "$panel_wbp" ]] && panel_wbp="/"
+    # Убираем webBasePath из proxy_pass: /panel/ → / (если wbp=/) или /abc/ → /
+    local proxy_base="/${panel_wbp#/}"
+
     local listen_line ssl_lines=""
 
     if [[ "$SSL_MODE" != "none" && -n "${SSL_CERT:-}" && -f "${SSL_CERT:-}" ]]; then
@@ -391,7 +406,7 @@ server {
 
     # Панель через Nginx
     location /panel/ {
-        proxy_pass ${panel_proxy}/;
+        proxy_pass ${panel_proxy}${proxy_base};
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -403,7 +418,7 @@ server {
 
     # Подписка
     location ${SUB_PATH} {
-        proxy_pass ${panel_proxy}${SUB_PATH};
+        proxy_pass ${panel_proxy}${proxy_base}${SUB_PATH};
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -477,10 +492,20 @@ configure_protocols() {
 
     # Reality keypair
     local rprivate="" rpub=""
-    local kp; kp=$(${XUI_BIN} x25519 2>/dev/null || true)
-    rprivate=$(echo "$kp" | grep -i 'private' | awk '{print $NF}')
-    rpub=$(echo "$kp" | grep -i 'public' | awk '{print $NF}')
-    [[ -z "$rprivate" ]] && { rprivate=""; rpub=""; warn "Не удалось сгенерировать Reality keypair"; }
+    local xray_bin="${XUI_DIR}/bin/xray-linux-amd64"
+    [[ ! -f "$xray_bin" ]] && xray_bin="${XUI_DIR}/bin/xray-linux-arm64-v8a"
+    [[ ! -f "$xray_bin" ]] && xray_bin=$(find "${XUI_DIR}/bin/" -name 'xray-linux-*' -type f 2>/dev/null | head -1)
+    if [[ -n "$xray_bin" && -f "$xray_bin" ]]; then
+        local kp; kp=$("$xray_bin" x25519 2>/dev/null || true)
+        rprivate=$(echo "$kp" | grep -i 'private' | awk '{print $NF}')
+        rpub=$(echo "$kp" | grep -i 'public' | awk '{print $NF}')
+    fi
+    if [[ -z "$rprivate" ]]; then
+        local kp; kp=$(${XUI_BIN} x25519 2>/dev/null || true)
+        rprivate=$(echo "$kp" | grep -i 'private' | awk '{print $NF}')
+        rpub=$(echo "$kp" | grep -i 'public' | awk '{print $NF}')
+    fi
+    [[ -z "$rprivate" ]] && warn "Не удалось сгенерировать Reality keypair — REALITY будет работать некорректно"
 
     local s_cert="${SSL_CERT:-}"
     local s_key="${SSL_KEY:-}"
@@ -666,17 +691,19 @@ print_summary() {
     local proto_scheme="http"
     [[ "$SSL_MODE" != "none" ]] && proto_scheme="https"
 
-    local panel_url sub_url
-    if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
-        panel_url="https://${domain}:${NGINX_PORT}/panel/"
-        sub_url="https://${domain}:${NGINX_PORT}${SUB_PATH}"
-    else
-        panel_url="${proto_scheme}://${sip}:${NGINX_PORT}/panel/"
-        sub_url="${proto_scheme}://${sip}:${NGINX_PORT}${SUB_PATH}"
+    local panel_url sub_url port_part=""
+    # Показываем порт только если он не стандартный (80/443)
+    if [[ "$NGINX_PORT" != "443" && "$NGINX_PORT" != "80" ]]; then
+        port_part=":${NGINX_PORT}"
     fi
-    # Убираем :443 из URL
-    panel_url="${panel_url/:443\//:\/}"
-    sub_url="${sub_url/:443\//:\/}"
+
+    if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
+        panel_url="https://${domain}${port_part}/panel/"
+        sub_url="https://${domain}${port_part}${SUB_PATH}"
+    else
+        panel_url="${proto_scheme}://${sip}${port_part}/panel/"
+        sub_url="${proto_scheme}://${sip}${port_part}${SUB_PATH}"
+    fi
 
     echo ""
     echo -e "  ${C}Панель:${NC}    ${USERNAME}:${PASSWORD} (порт ${PANEL_PORT})"
@@ -722,6 +749,9 @@ uninstall() {
 
     # Nginx: только наши конфиги
     rm -f /etc/nginx/sites-enabled/3xui-* 2>/dev/null || true
+    # Восстанавливаем оригинальный nginx.conf
+    [[ -f /etc/nginx/nginx.conf.orig ]] && cp -f /etc/nginx/nginx.conf.orig /etc/nginx/nginx.conf 2>/dev/null || true
+    rm -f /etc/nginx/nginx.conf.orig 2>/dev/null || true
     systemctl reload nginx 2>/dev/null || true
 
     # Сертификаты (только наш каталог)
@@ -734,18 +764,25 @@ uninstall() {
     rm -rf "${XUI_DIR}" 2>/dev/null || true
     rm -rf /etc/x-ui 2>/dev/null || true
 
-    # Fail2ban фильтры
+    # Fail2ban фильтры и jail
     rm -f /etc/fail2ban/filter.d/nginx-badreq.conf /etc/fail2ban/filter.d/nginx-limit-req.conf 2>/dev/null || true
+    rm -f /etc/fail2ban/jail.local 2>/dev/null || true
     systemctl restart fail2ban 2>/dev/null || true
 
+    # UFW: открываем порты которые закрыли
+    ufw delete allow "${NGINX_PORT}/tcp" 2>/dev/null || true
+    ufw delete allow "${REALITY_PORT}/tcp" 2>/dev/null || true
+    ufw delete allow "${HY2_PORT}/udp" 2>/dev/null || true
+    ufw delete allow "${TUIC_PORT}/udp" 2>/dev/null || true
+
     # Лог и временные файлы
-    rm -f /tmp/3xui_* 2>/dev/null || true
+    rm -f /tmp/3xui_* /var/log/3xui-installer.log 2>/dev/null || true
 
     # Собственная копия
     rm -f "$INSTALLER_PATH" 2>/dev/null || true
 
     info "3x-ui полностью удалён."
-    info "SSH, Nginx, Fail2Ban и другие системные сервисы — не тронуты."
+    info "SSH, Nginx, Fail2Ban, ufw и другие системные сервисы — не тронуты."
 }
 
 # ── Main ───────────────────────────────────────────────────────────────────
