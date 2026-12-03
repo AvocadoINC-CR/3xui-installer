@@ -408,23 +408,6 @@ NGINX_CONF
     local ds=""
     [[ "$sn" == "_" ]] && ds=" default_server"
 
-    # Добавляем location для webBasePath панели
-    local wbp_location=""
-    if [[ -n "$panel_wbp" ]]; then
-        wbp_location="
-    # Прямой доступ к панели по webBasePath
-    location ~ ^/${panel_wbp}/?(.*) {
-        proxy_pass ${panel_proxy}/${panel_wbp}/\$1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection \"upgrade\";
-    }"
-    fi
-
     cat > /etc/nginx/sites-enabled/3xui-main << NGINXEOF
 server {
     ${listen_line}${ds};
@@ -440,9 +423,10 @@ server {
         try_files \$uri \$uri/ =404;
     }
 
-    # Панель через Nginx
+    # Панель через Nginx — strip /panel/ и передать дальше
     location /panel/ {
-        proxy_pass ${panel_proxy}${proxy_base}/;
+        rewrite ^/panel/(.*)\$ /\$1 break;
+        proxy_pass http://127.0.0.1:${PANEL_PORT}/;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -451,8 +435,23 @@ server {
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
     }
-${wbp_location}
-    # Подписка
+
+    # Прямой доступ к панели по webBasePath (если есть)
+    if [[ -n "$panel_wbp" ]]; then
+        cat >> /etc/nginx/sites-enabled/3xui-main << WBP
+    # Прямой доступ к панели по webBasePath
+    location ~ ^/${panel_wbp}(/.*)?\$ {
+        proxy_pass http://127.0.0.1:${PANEL_PORT}/${panel_wbp}\$1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+WBP
+    fi
     location ${SUB_PATH} {
         proxy_pass ${panel_proxy}${proxy_base}${SUB_PATH}/;
         proxy_set_header Host \$host;
@@ -799,8 +798,9 @@ uninstall() {
     rm -f /etc/systemd/system/x-ui.service 2>/dev/null || true
     systemctl daemon-reload 2>/dev/null || true
 
-    # Удаляем symlink x-ui из /usr/local/bin (создаёт официальный установщик)
-    rm -f /usr/local/bin/x-ui 2>/dev/null || true
+    # Удаляем symlink x-ui (официальный установщик создаёт в /usr/local/bin и /usr/bin)
+    rm -f /usr/local/bin/x-ui /usr/bin/x-ui 2>/dev/null || true
+    hash -r 2>/dev/null || true
 
     # Nginx: только наши конфиги
     rm -f /etc/nginx/sites-enabled/3xui-* 2>/dev/null || true
