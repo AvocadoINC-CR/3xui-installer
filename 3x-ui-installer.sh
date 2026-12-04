@@ -289,18 +289,37 @@ setup_ssl() {
             systemctl start x-ui >/dev/null 2>&1 || true
             ;;
         3)
-            SSL_MODE="none"
-            warn "SSL пропущен. Будет использоваться HTTP."
+            # Генерируем self-signed сертификат (протоколы требуют TLS)
+            warn "SSL не выбран — генерирую self-signed сертификат..."
+            local cdir="${CERT_DIR}/selfsigned"; mkdir -p "$cdir"
+            openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+                -days 3650 -keyout "${cdir}/privkey.pem" -out "${cdir}/fullchain.pem" \
+                -subj "/CN=self-signed" 2>/dev/null
+            SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
+            SSL_MODE="selfsigned"
+            info "Self-signed SSL создан для ${C}${sip}${NC}"
             ;;
         *)
-            warn "Неверный выбор, использую HTTP."
-            SSL_MODE="none"
+            # Генерируем self-signed сертификат (протоколы требуют TLS)
+            warn "Неверный выбор — генерирую self-signed сертификат..."
+            local cdir="${CERT_DIR}/selfsigned"; mkdir -p "$cdir"
+            openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+                -days 3650 -keyout "${cdir}/privkey.pem" -out "${cdir}/fullchain.pem" \
+                -subj "/CN=self-signed" 2>/dev/null
+            SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
+            SSL_MODE="selfsigned"
             ;;
     esac
 
-    if [[ "$SSL_MODE" != "none" && ( -z "${SSL_CERT:-}" || ! -f "${SSL_CERT:-}" ) ]]; then
-        warn "Сертификаты недоступны — переключаюсь на HTTP."
-        SSL_MODE="none"; SSL_CERT=""; SSL_KEY=""
+    # Если сертификаты так и не получились — генерируем self-signed
+    if [[ -z "${SSL_CERT:-}" || ! -f "${SSL_CERT:-}" ]]; then
+        warn "Сертификаты недоступны — генерирую self-signed..."
+        local cdir="${CERT_DIR}/selfsigned"; mkdir -p "$cdir"
+        openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -days 3650 -keyout "${cdir}/privkey.pem" -out "${cdir}/fullchain.pem" \
+            -subj "/CN=self-signed" 2>/dev/null
+        SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
+        SSL_MODE="selfsigned"
     fi
 }
 
@@ -599,46 +618,38 @@ configure_protocols() {
 
     # 2. Hysteria2 (direct QUIC)
     local hy2_settings="{\"clients\":[{\"password\":\"${huuid}\",\"email\":\"hy2@3xui\"}]}"
-    local hy2_stream="{\"network\":\"kcp\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"\",\"minVersion\":\"1.2\",\"maxVersion\":\"1.3\",\"cipherSuites\":\"\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]}}"
-    if [[ -n "$s_cert" && -f "$s_cert" ]]; then
-        add_inbound "Hysteria2" "$HY2_PORT" "hysteria2" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
-    else
-        warn "  Hysteria2 пропущен — нет SSL-сертификата (нужен для QUIC)"
-    fi
+    local hy2_stream="{\"network\":\"kcp\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"\",\"minVersion\":\"1.2\",\"maxVersion\":\"1.3\",\"cipherSuites\":\"\",\"certificates\":[{\"certificateFile\":\"${SSL_CERT}\",\"keyFile\":\"${SSL_KEY}\"}],\"alpn\":[\"h3\"]}}"
+    add_inbound "Hysteria2" "$HY2_PORT" "hysteria2" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
 
     # 3. XHTTP (via nginx)
     local xhttp_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"xhttp@3xui\"}],\"decryption\":\"none\"}"
-    local xhttp_stream="{\"network\":\"xhttp\",\"security\":\"none\",\"xhttpSettings\":{\"path\":\"/xhttp\"}}"
+    local xhttp_stream="{\"network\":\"xhttp\",\"security\":\"tls\",\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${SSL_CERT}\",\"keyFile\":\"${SSL_KEY}\"}]},\"xhttpSettings\":{\"path\":\"/xhttp\"}}"
     add_inbound "XHTTP" "2444" "vless" "127.0.0.1" "$xhttp_settings" "$xhttp_stream" "3xui-installer-xhttp"
 
     # 4. VLESS-WS (via nginx)
     local vlessws_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vless-ws@3xui\"}],\"decryption\":\"none\"}"
-    local vlessws_stream="{\"network\":\"ws\",\"security\":\"none\",\"wsSettings\":{\"path\":\"/vless\",\"headers\":{}}}"
+    local vlessws_stream="{\"network\":\"ws\",\"security\":\"tls\",\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${SSL_CERT}\",\"keyFile\":\"${SSL_KEY}\"}]},\"wsSettings\":{\"path\":\"/vless\",\"headers\":{}}}"
     add_inbound "VLESS-WebSocket" "2445" "vless" "127.0.0.1" "$vlessws_settings" "$vlessws_stream" "3xui-installer-vless-ws"
 
     # 5. Trojan-gRPC (via nginx)
     local trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"trojan@3xui\"}],\"fallbacks\":[]}"
-    local trojan_stream="{\"network\":\"grpc\",\"security\":\"none\",\"grpcSettings\":{\"serviceName\":\"trojan\"}}"
+    local trojan_stream="{\"network\":\"grpc\",\"security\":\"tls\",\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${SSL_CERT}\",\"keyFile\":\"${SSL_KEY}\"}]},\"grpcSettings\":{\"serviceName\":\"trojan\"}}"
     add_inbound "Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "3xui-installer-trojan"
 
     # 6. VMess-WS (via nginx)
     local vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]}"
-    local vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}"
+    local vmess_stream="{\"network\":\"ws\",\"security\":\"tls\",\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${SSL_CERT}\",\"keyFile\":\"${SSL_KEY}\"}]},\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}"
     add_inbound "VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
 
     # 7. Shadowsocks (via nginx)
     local ss_settings="{\"clients\":[{\"password\":\"${spass}\",\"email\":\"ss@3xui\",\"method\":\"aes-256-gcm\"}],\"network\":\"tcp,udp\",\"method\":\"aes-256-gcm\",\"password\":\"${spass}\"}"
-    local ss_stream="{\"network\":\"ws\",\"security\":\"none\",\"wsSettings\":{\"path\":\"/ss\",\"headers\":{}}}"
+    local ss_stream="{\"network\":\"ws\",\"security\":\"tls\",\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${SSL_CERT}\",\"keyFile\":\"${SSL_KEY}\"}]},\"wsSettings\":{\"path\":\"/ss\",\"headers\":{}}}"
     add_inbound "Shadowsocks-WS" "2448" "shadowsocks" "127.0.0.1" "$ss_settings" "$ss_stream" "3xui-installer-ss"
 
     # 8. TUIC (direct QUIC)
     local tuic_settings="{\"clients\":[{\"uuid\":\"${tuuid}\",\"password\":\"${tupass}\",\"email\":\"tuic@3xui\"}]}"
-    local tuic_stream="{\"network\":\"kcp\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]}}"
-    if [[ -n "$s_cert" && -f "$s_cert" ]]; then
-        add_inbound "TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "$tuic_stream" "3xui-installer-tuic"
-    else
-        warn "  TUIC пропущен — нет SSL-сертификата (нужен для QUIC)"
-    fi
+    local tuic_stream="{\"network\":\"kcp\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"\",\"certificates\":[{\"certificateFile\":\"${SSL_CERT}\",\"keyFile\":\"${SSL_KEY}\"}],\"alpn\":[\"h3\"]}}"
+    add_inbound "TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "$tuic_stream" "3xui-installer-tuic"
 
     # 9. MTProto (via nginx)
     local mtsecret; mtsecret="ee$(gen_hex 16)"
@@ -752,7 +763,7 @@ print_summary() {
         # Показываем URL с webBasePath панели (если есть)
         local wbp_display="${PANEL_BASE_PATH%/}"
         [[ -z "$wbp_display" || "$wbp_display" == "/" ]] && wbp_display=""
-        panel_url="${proto_scheme}://${sip}${port_part}/panel${wbp_display}/"
+        panel_url="${proto_scheme}://${sip}${port_part}/panel/${wbp_display}/"
         sub_url="${proto_scheme}://${sip}${port_part}${SUB_PATH}"
     fi
 
