@@ -436,9 +436,23 @@ server {
         proxy_set_header Connection "upgrade";
     }
 
-    # Прямой доступ к панели по webBasePath (если есть)
+    location ${SUB_PATH} {
+        proxy_pass ${panel_proxy}${proxy_base}${SUB_PATH}/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+${proto_locations}
+
+    location ~ /\. { deny all; access_log off; log_not_found off; }
+}
+NGINXEOF
+
+    # Добавляем location для webBasePath панели (отдельно, после heredoc)
     if [[ -n "$panel_wbp" ]]; then
         cat >> /etc/nginx/sites-enabled/3xui-main << WBP
+
     # Прямой доступ к панели по webBasePath
     location ~ ^/${panel_wbp}(/.*)?\$ {
         proxy_pass http://127.0.0.1:${PANEL_PORT}/${panel_wbp}\$1;
@@ -452,18 +466,6 @@ server {
     }
 WBP
     fi
-    location ${SUB_PATH} {
-        proxy_pass ${panel_proxy}${proxy_base}${SUB_PATH}/;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-${proto_locations}
-
-    location ~ /\. { deny all; access_log off; log_not_found off; }
-}
-NGINXEOF
 
     # HTTP→HTTPS redirect при наличии SSL + домена
     if [[ "$SSL_MODE" != "none" && -n "$domain" && -n "${SSL_CERT:-}" ]]; then
