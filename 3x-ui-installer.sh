@@ -408,64 +408,64 @@ NGINX_CONF
     local ds=""
     [[ "$sn" == "_" ]] && ds=" default_server"
 
-    cat > /etc/nginx/sites-enabled/3xui-main << NGINXEOF
-server {
-    ${listen_line}${ds};
-    server_name ${sn};
+    # Генерируем весь nginx-конфиг в один проход
+    {
+        echo "server {"
+        echo "    ${listen_line}${ds};"
+        echo "    server_name ${sn};"
+        echo ""
+        echo -e "${ssl_lines}"
+        echo ""
+        echo "    # Маскировка: статика по умолчанию"
+        echo "    root /var/www/3xui-mask;"
+        echo "    index index.html;"
+        echo ""
+        echo "    location / {"
+        echo "        try_files \$uri \$uri/ =404;"
+        echo "    }"
+        echo ""
+        echo "    # Панель через Nginx — strip /panel/ и передать дальше"
+        echo "    location /panel/ {"
+        echo "        rewrite ^/panel/(.*)\$ /\$1 break;"
+        echo "        proxy_pass http://127.0.0.1:${PANEL_PORT}/;"
+        echo "        proxy_set_header Host \$host;"
+        echo "        proxy_set_header X-Real-IP \$remote_addr;"
+        echo "        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;"
+        echo "        proxy_set_header X-Forwarded-Proto \$scheme;"
+        echo "        proxy_http_version 1.1;"
+        echo "        proxy_set_header Upgrade \$http_upgrade;"
+        echo "        proxy_set_header Connection \"upgrade\";"
+        echo "    }"
+        echo ""
+        echo "    location ${SUB_PATH} {"
+        echo "        proxy_pass ${panel_proxy}${proxy_base}${SUB_PATH}/;"
+        echo "        proxy_set_header Host \$host;"
+        echo "        proxy_set_header X-Real-IP \$remote_addr;"
+        echo "        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;"
+        echo "        proxy_set_header X-Forwarded-Proto \$scheme;"
+        echo "    }"
+        echo "${proto_locations}"
+        echo ""
 
-    $(echo -e "${ssl_lines}")
+        # WBP location (внутри server-блока)
+        if [[ -n "$panel_wbp" ]]; then
+            echo "    # Прямой доступ к панели по webBasePath"
+            echo "    location ~ ^/${panel_wbp}(/.*)\$ {"
+            echo "        proxy_pass http://127.0.0.1:${PANEL_PORT}/${panel_wbp}\$1;"
+            echo "        proxy_set_header Host \$host;"
+            echo "        proxy_set_header X-Real-IP \$remote_addr;"
+            echo "        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;"
+            echo "        proxy_set_header X-Forwarded-Proto \$scheme;"
+            echo "        proxy_http_version 1.1;"
+            echo "        proxy_set_header Upgrade \$http_upgrade;"
+            echo "        proxy_set_header Connection \"upgrade\";"
+            echo "    }"
+            echo ""
+        fi
 
-    # Маскировка: статика по умолчанию
-    root /var/www/3xui-mask;
-    index index.html;
-
-    location / {
-        try_files \$uri \$uri/ =404;
-    }
-
-    # Панель через Nginx — strip /panel/ и передать дальше
-    location /panel/ {
-        rewrite ^/panel/(.*)\$ /\$1 break;
-        proxy_pass http://127.0.0.1:${PANEL_PORT}/;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-
-    location ${SUB_PATH} {
-        proxy_pass ${panel_proxy}${proxy_base}${SUB_PATH}/;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-${proto_locations}
-
-    location ~ /\. { deny all; access_log off; log_not_found off; }
-}
-NGINXEOF
-
-    # Добавляем location для webBasePath панели (отдельно, после heredoc)
-    if [[ -n "$panel_wbp" ]]; then
-        cat >> /etc/nginx/sites-enabled/3xui-main << WBP
-
-    # Прямой доступ к панели по webBasePath
-    location ~ ^/${panel_wbp}(/.*)?\$ {
-        proxy_pass http://127.0.0.1:${PANEL_PORT}/${panel_wbp}\$1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-WBP
-    fi
+        echo "    location ~ /\. { deny all; access_log off; log_not_found off; }"
+        echo "}"
+    } > /etc/nginx/sites-enabled/3xui-main
 
     # HTTP→HTTPS redirect при наличии SSL + домена
     if [[ "$SSL_MODE" != "none" && -n "$domain" && -n "${SSL_CERT:-}" ]]; then
