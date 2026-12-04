@@ -4,7 +4,7 @@
 
 <div align="center">
 
-![Installer Logo](https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/assets/logo.png)
+# 🎀 3X-UI Universal Installer 🎀
 
 </div>
 
