@@ -226,9 +226,11 @@ setup_ssl() {
     echo -e "\n${B}══════════════════════════════════════════${NC}"
     echo -e "${B} Режим подключения:${NC}"
     echo -e "  ${C}1${NC} — Домен (например: panel.example.com) → SSL Let's Encrypt"
-    echo -e "  ${C}2${NC} — IP-адрес сервера → SSL Let's Encrypt (краткосрочный)"
-    echo -e "  ${C}3${NC} — Без SSL, только HTTP"
+    echo -e "  ${C}2${NC} — IP-адрес сервера → Self-signed (подписка может не открыться в Clash)"
+    echo -e "  ${C}3${NC} — Self-signed (аналогично пункту 2)"
     echo -e "${B}══════════════════════════════════════════${NC}"
+    echo -e "${D}  Let's Encrypt не выпускает сертификаты на IP-адреса.${NC}"
+    echo -e "${D}  Для рабочей подписки нужен домен с A-записью на IP сервера.${NC}"
     choice=$(ask "  Ваш выбор [1]: " "1")
 
     case "$choice" in
@@ -258,8 +260,13 @@ setup_ssl() {
                 SSL_MODE="domain"
                 info "SSL выпущен для ${C}${domain}${NC}"
             fi
+            # Устанавливаем сертификат в панель (если есть)
+            if [[ -n "${SSL_CERT:-}" && -f "${SSL_CERT:-}" ]]; then
+                ${XUI_BIN} cert -webCert "${SSL_CERT}" -webCertKey "${SSL_KEY}" >/dev/null 2>&1 || true
+                systemctl restart x-ui >/dev/null 2>&1 || true
+                sleep 2
+            fi
             systemctl start nginx >/dev/null 2>&1 || true
-            systemctl start x-ui >/dev/null 2>&1 || true
             ;;
         2)
             local sip; sip=$(get_ip)
@@ -267,15 +274,21 @@ setup_ssl() {
             ufw allow 80/tcp >/dev/null 2>&1 || true
             install_acme
             local cdir="${CERT_DIR}/ip"; mkdir -p "$cdir"
-            # Останавливаем всё, что занимает порт 80
-            systemctl stop x-ui >/dev/null 2>&1 || true
+            # Останавливаем nginx — acme.sh standalone нужен порт 80
             systemctl stop nginx >/dev/null 2>&1 || true
             sleep 1
             ~/.acme.sh/acme.sh --issue -d "$sip" --standalone --server letsencrypt \
                 --certificate-profile shortlived --days 6 --httpport 80 --force >/dev/null 2>&1
             if [[ $? -ne 0 ]]; then
-                err "Не удалось выпустить IP-сертификат. Переключаюсь на HTTP."
-                SSL_MODE="none"
+                warn "Let's Encrypt не выпущен для IP (порт 80 закрыт или лимит). Генерирую self-signed..."
+                openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+                    -days 3650 -keyout "${cdir}/privkey.pem" -out "${cdir}/fullchain.pem" \
+                    -subj "/CN=${sip}" -addext "subjectAltName=IP:${sip}" 2>/dev/null
+                chmod 600 "${cdir}/privkey.pem" 2>/dev/null; chmod 644 "${cdir}/fullchain.pem" 2>/dev/null
+                SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
+                SSL_MODE="selfsigned"
+                info "Self-signed SSL создан для ${C}${sip}${NC}"
+                warn "Self-signed сертификат: подписка может не открыться в Clash/Hiddify — нужно вручную доверить сертификат."
             else
                 ~/.acme.sh/acme.sh --installcert -d "$sip" \
                     --key-file "${cdir}/privkey.pem" --fullchain-file "${cdir}/fullchain.pem" \
@@ -286,7 +299,6 @@ setup_ssl() {
                 info "IP-сертификат выпущен для ${C}${sip}${NC}"
             fi
             systemctl start nginx >/dev/null 2>&1 || true
-            systemctl start x-ui >/dev/null 2>&1 || true
             ;;
         3)
             # Генерируем self-signed сертификат (протоколы требуют TLS)
@@ -297,7 +309,8 @@ setup_ssl() {
                 -subj "/CN=self-signed" 2>/dev/null
             SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
             SSL_MODE="selfsigned"
-            info "Self-signed SSL создан для ${C}${sip}${NC}"
+            info "Self-signed SSL создан"
+            warn "Self-signed сертификат: подписка может не открыться в Clash/Hiddify — нужно вручную доверить сертификат."
             ;;
         *)
             # Генерируем self-signed сертификат (протоколы требуют TLS)
@@ -308,6 +321,8 @@ setup_ssl() {
                 -subj "/CN=self-signed" 2>/dev/null
             SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
             SSL_MODE="selfsigned"
+            info "Self-signed SSL создан"
+            warn "Self-signed сертификат: подписка может не открыться в Clash/Hiddify — нужно вручную доверить сертификат."
             ;;
     esac
 
@@ -320,6 +335,13 @@ setup_ssl() {
             -subj "/CN=self-signed" 2>/dev/null
         SSL_CERT="${cdir}/fullchain.pem"; SSL_KEY="${cdir}/privkey.pem"
         SSL_MODE="selfsigned"
+    fi
+
+    # Устанавливаем сертификат в панель (если есть)
+    if [[ -n "${SSL_CERT:-}" && -f "${SSL_CERT:-}" ]]; then
+        ${XUI_BIN} cert -webCert "${SSL_CERT}" -webCertKey "${SSL_KEY}" >/dev/null 2>&1 || true
+        systemctl restart x-ui >/dev/null 2>&1 || true
+        sleep 2
     fi
 }
 
@@ -372,7 +394,12 @@ http {
 }
 NGINX_CONF
 
-    local panel_proxy="${PANEL_PROTO}://127.0.0.1:${PANEL_PORT}"
+    # Проксируем к панели: HTTPS если SSL установлен, иначе HTTP
+    local panel_proto="http"
+    if [[ "$SSL_MODE" != "none" && -n "${SSL_CERT:-}" && -f "${SSL_CERT:-}" ]]; then
+        panel_proto="https"
+    fi
+    local panel_proxy="${panel_proto}://127.0.0.1:${PANEL_PORT}"
     local panel_wbp="${PANEL_BASE_PATH}"
     # Нормализуем webBasePath: убрать ведущий и trailing слэш
     panel_wbp="${panel_wbp#/}"
@@ -384,15 +411,17 @@ NGINX_CONF
 
     # Проверим что панель доступна перед настройкой nginx
     local panel_ready=0
+    local check_proto="http"
+    [[ "$SSL_MODE" != "none" && -n "${SSL_CERT:-}" && -f "${SSL_CERT:-}" ]] && check_proto="https"
     for i in $(seq 1 15); do
-        curl -sk --max-time 2 "http://127.0.0.1:${PANEL_PORT}/" >/dev/null 2>&1 && { panel_ready=1; break; }
+        curl -sk --max-time 2 "${check_proto}://127.0.0.1:${PANEL_PORT}/" >/dev/null 2>&1 && { panel_ready=1; break; }
         sleep 1
     done
     if [[ $panel_ready -eq 0 ]]; then
         err "Панель не доступна на 127.0.0.1:${PANEL_PORT}!"
         err "Проверьте: systemctl status x-ui"
         err "Будет настроен nginx без прокси панели."
-        panel_proxy="${PANEL_PROTO}://0.0.0.0:${PANEL_PORT}"
+        panel_proxy="${panel_proto}://0.0.0.0:${PANEL_PORT}"
     fi
 
     local listen_line ssl_lines=""
@@ -773,6 +802,9 @@ print_summary() {
     echo -e "  ${C}Порт:${NC}      ${PANEL_PORT}"
     echo -e "  ${C}URL:${NC}       ${panel_url}"
     echo -e "  ${C}Подписка:${NC}  ${sub_url}"
+    if [[ "$SSL_MODE" == "selfsigned" ]]; then
+        echo -e "  ${Y}Внимание:${NC}  Self-signed сертификат. В Clash/Hiddify нужно вручную доверить сертификат."
+    fi
     echo ""
     echo -e "  ${C}Протоколы:${NC}"
     echo -e "    REALITY       → прямой TCP   (порт ${REALITY_PORT})"
