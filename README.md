@@ -117,3 +117,7 @@ ufw status
 - Маскировочный сайт — decoy по умолчанию
 - IP-диапазоны блокируются через ufw
 - IP-сертификаты Let's Encrypt живут ~6 дней и обновляются автоматически
+- **Подписка (Subscription)** — включается через настройки панели (SQLite), автоматически настраивает `/sub/` proxy в Nginx на порт 2096
+- **pub_host** — переменная домена/IP используется в `externalProxy` stream_settings, чтобы ссылки в подписке содержали реальный хост/порт, а не `localhost`
+- **AUTO_ANSWERS** — переменная окружения для бесшумной (non-interactive) установки, скрипт сам отвечает на вопросы
+- **Hysteria2/TUIC** — приведены к формату, совместимому с этим форком xray (исправлены ошибки `unknown config id: hysteria2` и `certificate or private key missing`)
