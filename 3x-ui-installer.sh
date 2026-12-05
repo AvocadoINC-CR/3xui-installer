@@ -9,7 +9,7 @@ C='\033[0;36m'; M='\033[0;35m'; D='\033[2m'; NC='\033[0m'
 show_start() {
     clear
     echo -e "${C}
-  ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω
+  ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω
  ω                                                                 ω
  ω   Instalador 3x-ui universal v3.12.0          ω
  ω   Автоматическая установка с 9 протоколами   ω
@@ -36,7 +36,7 @@ show_final() {
 
     clear
     echo -e "${C}
-  _   _    _____    _____    _____    _____ \n | | | |  / __ \\  / __ \\  / __ \\  / __ \\ \\\\\n | | | | / |  | |/ |  | |/ |  | |/ |  | |\n | | | |/ | |  | | | |  | | | |  | | |  | |\n | |__| | | |__| | | |__| | | |__| | |__| |\n  \\\\____/  \\\\_|  |_/ \\\\____/  \\\\____/  \\\\____/ \n  Установка завершена!\n  ${NC}"
+  _   _    _____    _____    _____    _____ \n | | | |  / __ \\  / __ \\  / __ \\  / __ \\ \\\\\n | | | | / |  | |/ |  | |/ |  | |/ |  | |\n | | | |/ | |  | | | |  | | | |  | | |  | |\n | |__| | | |__| | | |__| | | |__| | |__| |\n  \\\\____/  \\\\_|  |_/ \\\\____/  \\\\____/  \\\\____/  \\\\____/ \n  Установка завершена!\n  ${NC}"
     echo ""
     echo -e "${G}────────────────────────────────────────────${NC}"
     echo -e "  ${C}Логин:${NC}     ${USERNAME}"
@@ -97,7 +97,7 @@ log()  { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG"; }
 info() { echo -e "${G}[OK]${NC} $1"; log "INFO: $1"; }
 warn() { echo -e "${Y}[!]${NC}  $1"; log "WARN: $1"; }
 err()  { echo -e "${R}[✗]${NC}  $1"; log "ERR: $1"; }
-step() { echo -e "\n${C}═════════════════════════════════════${NC}\n${C} $1${NC}\n${C}════════════════════════════════════${NC}"; log "=== $1 ==="; }
+step() { echo -e "\n${C}══════════════════════════════════${NC}\n${C} $1${NC}\n${C}════════════════════════════════${NC}"; log "=== $1 ==="; }
 
 # Простая функция-обертка для скрытых этапов (полная заглушка)
 stage() {
@@ -419,15 +419,13 @@ maxretry = 5
 bantime = 1800
 JAIL
 mkdir -p /etc/fail2ban/filter.d
-ignoreregex =
-
+ignoreregex=
 FILTER
 
 cat > /etc/fail2ban/filter.d/nginx-limit-req.conf << 'FILTER'
 [Definition]
 failregex = ^\s*\[error\] .* limiting requests, .* client: <HOST>,
 ignoreregex =
-
 FILTER
 systemctl restart fail2ban >/dev/null 2>&1 || true
 info "Fail2Ban: активны jail-ы (SSH, Nginx)"
@@ -542,35 +540,8 @@ NGINXEOF
 main() {
     show_start
     check_root
-    if [[ "${1:-}" == "--uninstall" ]]; then
-        systemctl stop x-ui >/dev/null 2>&1 || true
-        systemctl disable x-ui >/dev/null 2>&1 || true
-        rm -f /etc/systemd/system/x-ui.service 2>/dev/null || true
-        systemctl daemon-reload >/dev/null 2>&1 || true
-        rm -f /usr/local/bin/x-ui /usr/bin/x-ui 2>/dev/null || true
-        hash -r >/dev/null 2>&1 || true
-        rm -f /etc/nginx/sites-enabled/3xui-* >/dev/null 2>&1 || true
-        [[ -f /etc/nginx/nginx.conf.orig ]] && cp -f /etc/nginx/nginx.conf.orig /etc/nginx/nginx.conf >/dev/null 2>&1 || true
-        rm -f /etc/nginx/nginx.conf.orig >/dev/null 2>&1 || true
-        systemctl reload nginx >/dev/null 2>&1 || true
-        rm -rf "${CERT_DIR}" >/dev/null 2>&1 || true
-        rm -rf /var/www/3xui-mask /var/www/mask-* /var/www/neighbor-mask >/dev/null 2>&1 || true
-        rm -rf "/usr/local/x-ui" >/dev/null 2>&1 || true
-        rm -rf "/etc/x-ui" >/dev/null 2>&1 || true
-        rm -f /etc/fail2ban/filter.d/nginx-badreq.conf /etc/fail2ban/filter.d/nginx-limit-req.conf >/dev/null 2>&1 || true
-        rm -f /etc/fail2ban/jail.local >/dev/null 2>&1 || true
-        systemctl restart fail2ban >/dev/null 2>&1 || true
-        ufw delete allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
-        ufw delete allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
-        ufw delete allow "${HY2_PORT}/udp" >/dev/null 2>&1 || true
-        ufw delete allow "${TUIC_PORT}/udp" >/dev/null 2>&1 || true
-        rm -f /tmp/3xui_* /var/log/3xui-installer.log >/dev/null 2>&1 || true
-        rm -f "$INSTALLER_PATH" >/dev/null 2>&1 || true
-        info "3x-ui полностью удалён."
-        info "SSH, Nginx, Fail2Ban, ufw и другие системные сервисы — не тронуты."
-        exit 0
-    fi
     info "IP сервера: $(get_ip)"
+    real_ip=$(get_ip)
     install_base
     install_3xui
     setup_panel
