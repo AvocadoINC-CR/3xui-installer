@@ -9,7 +9,13 @@ C='\033[0;36m'; M='\033[0;35m'; D='\033[2m'; NC='\033[0m'
 show_start() {
     clear
     echo -e "${C}
-   ____    _____    _____    _____    _____ \n  / __ \\  / __ \\  / __ \\  / __ \\  / __ \\ \\\\\n | |  | |/ |  | |/ |  | |/ |  | |/ |  | |\n | |  | | | |  | | | |  | | | |  | | |  | |\n | |__| | | |  | | | |__| | | |__| | |__| |\n  \\\\____/  \\\\_|  |_/ \\\\____/  \\\\____/  \\\\____/ \n  Instalador 3x-ui universal v3.12.0\n  Автоматическая установка с 9 протоколами и подпиской\n  ${NC}"
+  ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω
+ ω                                                                 ω
+ ω   Instalador 3x-ui universal v3.12.0          ω
+ ω   Автоматическая установка с 9 протоколами   ω
+ ω                                                                 ω
+ ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω
+  ${NC}"
     echo ""
     echo -e "${G}Начинаем установку...${NC}"
     echo ""
@@ -91,12 +97,11 @@ log()  { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG"; }
 info() { echo -e "${G}[OK]${NC} $1"; log "INFO: $1"; }
 warn() { echo -e "${Y}[!]${NC}  $1"; log "WARN: $1"; }
 err()  { echo -e "${R}[✗]${NC}  $1"; log "ERR: $1"; }
-step() { echo -e "\n${C}═══════════════════════════════════════${NC}\n${C} $1${NC}\n${C}═══════════════════════════════════════${NC}"; log "=== $1 ==="; }
+step() { echo -e "\n${C}═════════════════════════════════════${NC}\n${C} $1${NC}\n${C}════════════════════════════════════${NC}"; log "=== $1 ==="; }
 
-# Простая функция-обертка для скрытых этапов (показываем только заглушку)
+# Простая функция-обертка для скрытых этапов (полная заглушка)
 stage() {
-    echo -ne "${C}⏳ ${1}${NC}\\r"
-    sleep 0.3
+    :
 }
 
 check_root() { [[ $EUID -eq 0 ]] || { err "Нужен root! Запустите через sudo."; exit 1; }; }
@@ -234,7 +239,7 @@ setup_ssl() {
             SSL_MODE="ip"
         fi
     fi
-    chmod 644 "$SSL_CERT" || true; chmod 600 "$SSL_KEY" || true
+    chmod 644 "$SSL_CERT" 2>/dev/null || true; chmod 600 "$SSL_KEY" 2>/dev/null || true
     if [[ "$SSL_MODE" == "selfsigned" && -n "$SSL_CERT" && -f "$SSL_CERT" ]]; then
         nginx -t && systemctl reload nginx >/dev/null 2>&1 || true
     fi
@@ -270,7 +275,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
     }
     location /${WBP}/ {
-        proxy_pass http://127.0.0.1:${PANEL_PORT}/${WBP}/;
+        proxy_pass http://127.0.1:${PANEL_PORT}/${WBP}/;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -332,7 +337,7 @@ configure_protocols() {
     sqlite3 "$XUI_DB" "CREATE TABLE IF NOT EXISTS inbounds (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER DEFAULT 1, up INTEGER DEFAULT 0, down INTEGER DEFAULT 0, total INTEGER DEFAULT 0, remark TEXT, enable INTEGER DEFAULT 1, expiry_time INTEGER DEFAULT 0, listen TEXT DEFAULT '', port INTEGER, protocol TEXT, settings TEXT, stream_settings TEXT, tag TEXT DEFAULT '', sniffing TEXT DEFAULT '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]}', allocate TEXT DEFAULT '{\"strategy\":\"always\",\"refresh\":5,\"concurrency\":3}');" 2>/dev/null || true
     sqlite3 "$XUI_DB" "DELETE FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || true
     add_inbound() {
-        local remark="$1" port="$2" proto="$3" listen_addr="$4" settings="$5" stream="$6" tag="$7"
+        local remark="${1:-}" port="${2:-}" proto="${3:-}" listen_addr="${4:-}" settings="${5:-}" stream="${6:-}" tag="${7:-}"
         sqlite3 "$XUI_DB" "INSERT INTO inbounds (user_id, remark, enable, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1, '${remark}', 1, '${listen_addr}', ${port}, '${proto}', '${settings}', '${stream}', '${tag}', '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]}');" 2>/dev/null || true
         [[ $? -eq 0 ]] && info "  ${M}${remark}${NC} ? (порт ${port})" || err "  ${remark}: не удалось добавить"
     }
@@ -414,10 +419,9 @@ maxretry = 5
 bantime = 1800
 JAIL
 mkdir -p /etc/fail2ban/filter.d
-cat > /etc/fail2ban/filter.d/nginx-badreq.conf << 'FILTER'
-[Definition]
-failregex = ^<HOST> -.*"(GET|POST|HEAD) .*(\.(php|asp|aspx|jsp|exe)$|\.env|wp-login|wp-admin)
 ignoreregex =
+
+FILTER
 
 cat > /etc/fail2ban/filter.d/nginx-limit-req.conf << 'FILTER'
 [Definition]
@@ -483,7 +487,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
     }
     location /${WBP}/ {
-        proxy_pass http://127.0.0.1:${PANEL_PORT}/${WBP}/;
+        proxy_pass http://127.0.1:${PANEL_PORT}/${WBP}/;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
