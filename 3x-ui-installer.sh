@@ -425,7 +425,7 @@ FILTER
 cat > /etc/fail2ban/filter.d/nginx-limit-req.conf << 'FILTER'
 [Definition]
 failregex = ^\s*\[error\] .* limiting requests, .* client: <HOST>,
-ignoreregex =
+ignoreregex=
 FILTER
 systemctl restart fail2ban >/dev/null 2>&1 || true
 info "Fail2Ban: активны jail-ы (SSH, Nginx)"
