@@ -30,7 +30,11 @@ show_final() {
         panel_url="https://${domain}/panel/"
         sub_url="https://${domain}${SUB_PATH}"
     else
-        panel_url="${proto_scheme}://${real_ip}/panel/${PANEL_BASE_PATH%/}/"
+        if [[ -n "${PANEL_BASE_PATH:-}" && "$PANEL_BASE_PATH" != "/" ]]; then
+            panel_url="${proto_scheme}://${real_ip}/panel${PANEL_BASE_PATH}/"
+        else
+            panel_url="${proto_scheme}://${real_ip}/panel/"
+        fi
         sub_url="${proto_scheme}://${real_ip}${SUB_PATH}"
     fi
 
@@ -419,8 +423,6 @@ maxretry = 5
 bantime = 1800
 JAIL
 mkdir -p /etc/fail2ban/filter.d
-ignoreregex=
-FILTER
 
 cat > /etc/fail2ban/filter.d/nginx-limit-req.conf << 'FILTER'
 [Definition]
@@ -517,7 +519,11 @@ NGINXEOF
         panel_url="https://${domain}/panel/"
         sub_url="https://${domain}${SUB_PATH}"
     else
-        panel_url="${proto_scheme}://${real_ip}/panel/${PANEL_BASE_PATH%/}/"
+        if [[ -n "${PANEL_BASE_PATH:-}" && "$PANEL_BASE_PATH" != "/" ]]; then
+            panel_url="${proto_scheme}://${real_ip}/panel${PANEL_BASE_PATH}/"
+        else
+            panel_url="${proto_scheme}://${real_ip}/panel/"
+        fi
         sub_url="${proto_scheme}://${real_ip}${SUB_PATH}"
     fi
     echo -e "\n${G}[OK]${NC} Nginx перезапущен и проверен"
