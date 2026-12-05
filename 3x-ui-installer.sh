@@ -201,6 +201,9 @@ setup_panel() {
     ADMIN_USER="admin_$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 6)"
     ADMIN_PASS="$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 14)"
     /usr/local/x-ui/x-ui setting -username "$ADMIN_USER" -password "$ADMIN_PASS" >/dev/null 2>&1 || true
+    USERNAME="$ADMIN_USER"
+    PASSWORD="$ADMIN_PASS"
+    PANEL_BASE_PATH="${WBP}"
 }
 
 # ── 4. SSL сертификат ──────────────────────────────────────────────────────
@@ -544,6 +547,34 @@ NGINXEOF
 
 # ── Main ───────────────────────────────────────────────────────────────────
 main() {
+    if [[ "${1:-}" == "--uninstall" ]]; then
+        check_root
+        systemctl stop x-ui >/dev/null 2>&1 || true
+        systemctl disable x-ui >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/x-ui.service 2>/dev/null || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        rm -f /usr/local/bin/x-ui /usr/bin/x-ui 2>/dev/null || true
+        hash -r >/dev/null 2>&1 || true
+        rm -f /etc/nginx/sites-enabled/3xui-* >/dev/null 2>&1 || true
+        [[ -f /etc/nginx/nginx.conf.orig ]] && cp -f /etc/nginx/nginx.conf.orig /etc/nginx/nginx.conf >/dev/null 2>&1 || true
+        rm -f /etc/nginx/nginx.conf.orig >/dev/null 2>&1 || true
+        systemctl reload nginx >/dev/null 2>&1 || true
+        rm -rf "${CERT_DIR}" >/dev/null 2>&1 || true
+        rm -rf /var/www/3xui-mask /var/www/mask-* /var/www/neighbor-mask >/dev/null 2>&1 || true
+        rm -rf "/usr/local/x-ui" >/dev/null 2>&1 || true
+        rm -rf "/etc/x-ui" >/dev/null 2>&1 || true
+        rm -f /etc/fail2ban/filter.d/nginx-badreq.conf /etc/fail2ban/filter.d/nginx-limit-req.conf >/dev/null 2>&1 || true
+        rm -f /etc/fail2ban/jail.local >/dev/null 2>&1 || true
+        systemctl restart fail2ban >/dev/null 2>&1 || true
+        ufw delete allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
+        ufw delete allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
+        ufw delete allow "${HY2_PORT}/udp" >/dev/null 2>&1 || true
+        ufw delete allow "${TUIC_PORT}/udp" >/dev/null 2>&1 || true
+        rm -f /tmp/3xui_* /var/log/3xui-installer.log >/dev/null 2>&1 || true
+        rm -f "$INSTALLER_PATH" "${INSTALLER_PATH}.sh" /usr/local/bin/3xui-installer >/dev/null 2>&1 || true
+        echo "3x-ui полностью удалён."
+        exit 0
+    fi
     show_start
     check_root
     info "IP сервера: $(get_ip)"
@@ -557,7 +588,23 @@ main() {
     configure_protocols
     configure_subscription
     install_fail2ban
-    save_installer() { :; }
+    save_installer() {
+        if [[ -n "${INSTALLER_PATH:-}" ]]; then
+            cp -f "$0" "$INSTALLER_PATH" 2>/dev/null || true
+            chmod +x "$INSTALLER_PATH" 2>/dev/null || true
+            cat > /usr/local/bin/3xui-installer <<'CMD'
+#!/usr/bin/env bash
+exec bash /usr/local/bin/3xui-installer.sh "$@"
+CMD
+            chmod +x /usr/local/bin/3xui-installer 2>/dev/null || true
+            # Also copy the script itself to a stable location
+            if [[ "$0" != "$INSTALLER_PATH" ]]; then
+                cp -f "$0" "${INSTALLER_PATH}.sh" 2>/dev/null || true
+                chmod +x "${INSTALLER_PATH}.sh" 2>/dev/null || true
+            fi
+        fi
+    }
+    save_installer
     restart_x_ui
     write_nginx_and_display
 }
