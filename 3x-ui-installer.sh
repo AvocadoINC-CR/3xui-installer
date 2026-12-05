@@ -26,16 +26,18 @@ show_final() {
     local proto_scheme="http"
     [[ "$SSL_MODE" != "none" ]] && proto_scheme="https"
     local panel_url sub_url
+    local panel_path="/${WBP}/"
+    panel_path=$(echo "$panel_path" | sed 's#//*#/#g')
+    local port_suffix=""
+    if [[ "${NGINX_PORT}" != "443" ]]; then
+        port_suffix=":${NGINX_PORT}"
+    fi
     if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
-        panel_url="https://${domain}/panel/"
-        sub_url="https://${domain}${SUB_PATH}"
+        panel_url="https://${domain}${port_suffix}${panel_path}"
+        sub_url="https://${domain}${port_suffix}${SUB_PATH}"
     else
-        if [[ -n "${PANEL_BASE_PATH:-}" && "$PANEL_BASE_PATH" != "/" ]]; then
-            panel_url="${proto_scheme}://${real_ip}/panel${PANEL_BASE_PATH}/"
-        else
-            panel_url="${proto_scheme}://${real_ip}/panel/"
-        fi
-        sub_url="${proto_scheme}://${real_ip}${SUB_PATH}"
+        panel_url="${proto_scheme}://${real_ip}${port_suffix}${panel_path}"
+        sub_url="${proto_scheme}://${real_ip}${port_suffix}${SUB_PATH}"
     fi
 
     clear
@@ -66,7 +68,8 @@ XUI_BIN="${XUI_DIR}/x-ui"
 XUI_DB="/etc/x-ui/x-ui.db"
 CERT_DIR="/root/cert"
 LOG="/var/log/3xui-installer.log"
-SUB_PATH="/sub"
+SUB_PATH="/sub/"
+SUB_PORT="2096"
 
 REALITY_PORT=""
 HY2_PORT="2443"
@@ -82,18 +85,24 @@ USERNAME=""
 PASSWORD=""
 PANEL_BASE_PATH="/"
 NGINX_PORT="443"
+WBP=""
 
 pub_host=""
 
 # ── Функция перезапуска x-ui ──────────────────────────────────────────────
 restart_x_ui() {
+    systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl restart x-ui >/dev/null 2>&1 || true
     sleep 3
-    if ! systemctl is-active x-ui 2>/dev/null; then
-        /usr/local/x-ui/x-ui start >/dev/null 2>&1 || true
-        sleep 3
+    if ! systemctl is-active --quiet x-ui 2>/dev/null; then
+        systemctl start x-ui >/dev/null 2>&1 || true
+        sleep 2
     fi
-    ss -tlnp | grep 2096 >/dev/null 2>&1 && info "Port 2096 active" || warn "Port 2096 check"
+    if ss -tlnp | grep -q ":${PANEL_PORT} "; then
+        info "Port ${PANEL_PORT} active"
+    else
+        warn "Panel port ${PANEL_PORT} not listening yet"
+    fi
 }
 
 # ── Вспомогательные функции ─────────────────────────────────────────────────
@@ -186,9 +195,9 @@ setup_panel() {
     upsert_setting webCertFile ""
     upsert_setting webKeyFile ""
     upsert_setting subEnable "true"
-    upsert_setting subPort "2096"
+    upsert_setting subPort "2097"
     upsert_setting subPath "/sub/"
-    upsert_setting subListen "0.0.0.0"
+    upsert_setting subListen "127.0.0.1"
     upsert_setting subDomain ""
     upsert_setting subCertFile ""
     upsert_setting subKeyFile ""
@@ -261,48 +270,50 @@ configure_nginx() {
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
     mkdir -p /etc/nginx/sites-enabled /var/www/3xui-mask
     echo -e '<!doctype html><html><head><meta charset="utf-8"><title>Welcome</title></head><body><h1>It works</h1></body></html>' > /var/www/3xui-mask/index.html
-    cat > /etc/nginx/sites-enabled/3xui-main.conf <<'NGINXEOF'
+    local wbp_clean="/${WBP}/"
+    wbp_clean=$(echo "$wbp_clean" | sed 's#//*#/#g')
+    cat > /etc/nginx/sites-enabled/3xui-main.conf <<NGINXEOF
 server {
     listen ${NGINX_PORT} ssl http2;
-    server_name ${domain};
+    server_name ${domain} _;
     ssl_certificate ${SSL_CERT};
     ssl_certificate_key ${SSL_KEY};
     ssl_protocols TLSv1.2 TLSv1.3;
     location = /sub { return 301 /sub/; }
     location /sub/ {
         proxy_pass http://127.0.0.1:${SUB_PORT}/sub/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /json/ {
         proxy_pass http://127.0.0.1:${SUB_PORT}/json/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
     }
-    location /${WBP}/ {
-        proxy_pass http://127.0.1:${PANEL_PORT}/${WBP}/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+    location ${wbp_clean} {
+        proxy_pass http://127.0.0.1:${PANEL_PORT}${wbp_clean};
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
     }
-    location /xhttp { grpc_pass grpc://127.0.0.1:2444; grpc_set_header Host $host; grpc_read_timeout 300s; grpc_send_timeout 300s; client_body_timeout 300s; }
-    location /vless { proxy_pass http://127.0.0.1:2445; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host $host; proxy_read_timeout 86400; }
-    location /trojan { grpc_pass grpc://127.0.0.1:2446; grpc_set_header Host $host; }
-    location /vmess { proxy_pass http://127.0.0.1:2447; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host $host; proxy_read_timeout 86400; }
-    location /ss { proxy_pass http://127.0.0.1:2448; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host $host; proxy_read_timeout 86400; }
-    location /mtproto { proxy_pass http://127.0.0.1:2449; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host $host; proxy_read_timeout 86400; }
+    location /xhttp { grpc_pass grpc://127.0.0.1:2444; grpc_set_header Host \$host; grpc_read_timeout 300s; grpc_send_timeout 300s; client_body_timeout 300s; }
+    location /vless { proxy_pass http://127.0.0.1:2445; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
+    location /trojan { grpc_pass grpc://127.0.0.1:2446; grpc_set_header Host \$host; }
+    location /vmess { proxy_pass http://127.0.0.1:2447; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
+    location /ss { proxy_pass http://127.0.0.1:2448; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
+    location /mtproto { proxy_pass http://127.0.0.1:2449; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
     location / { root /var/www/3xui-mask; index index.html; }
 }
 server {
     listen 80;
-    server_name ${domain};
-    location / { return 301 https://$host:${NGINX_PORT}$request_uri; }
+    server_name ${domain} _;
+    location / { return 301 https://\$host:${NGINX_PORT}\$request_uri; }
 }
 NGINXEOF
     nginx -t >/dev/null 2>&1 && systemctl restart nginx >/dev/null 2>&1 || true
@@ -365,19 +376,19 @@ configure_protocols() {
     trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"trojan@3xui\"}],\"fallbacks\":[]}"
     trojan_stream="{\"network\":\"grpc\",\"security\":\"tls\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"grpcSettings\":{\"serviceName\":\"trojan\"}}}"
     add_inbound "Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "3xui-installer-trojan"
-    vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]"
+    vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]}"
     vmess_stream="{\"network\":\"ws\",\"security\":\"tls\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}"
-    add_inbound "VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings\"} vmess_stream\"} \"3xui-installer-vmess"
+    add_inbound "VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
     ss_pass=$(openssl rand -base64 16)
-    ss_settings="{\"method\":\"2022-blake3-aes-128-gcm\",\"password\":\"${ss_pass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":$(openssl rand -base64 16 | tr -d '=+' | head -c 24),\"subId\":\"\"}]}"
+    ss_settings="{\"method\":\"2022-blake3-aes-128-gcm\",\"password\":\"${ss_pass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"$(openssl rand -base64 16 | tr -d '=+' | head -c 24)\",\"subId\":\"\"}]}"
     ss_stream="{\"network\":\"ws\",\"security\":\"tls\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"wsSettings\":{\"path\":\"/ss\",\"headers\":{}}}"
-    add_inbound "Shadowsocks-WS" "2448" "shadowsocks" "127.0.0.1" "$ss_settings\"} ss_stream\"} \"3xui-installer-ss"
+    add_inbound "Shadowsocks-WS" "2448" "shadowsocks" "127.0.0.1" "$ss_settings" "$ss_stream" "3xui-installer-ss"
     tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${tuuid}\",\"id\":\"\",\"password\":\"${tupass}\",\"email\":\"tuic@3xui\"}]}"
     add_inbound "TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "3xui-installer-tuic"
     mtsecret="ee$(openssl rand -hex 16)"
     mt_settings="{\"users\":[{\"secret\":\"${mtsecret}\",\"email\":\"mtproto@3xui\"}]}"
     mt_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"same\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/mtproto\",\"headers\":{}}}"
-    add_inbound "MTProto-WS" "2449" "mtproto" "127.0.0.1" "$mt_settings\"} mt_stream\"} \"3xui-installer-mtproto"
+    add_inbound "MTProto-WS" "2449" "mtproto" "127.0.0.1" "$mt_settings" "$mt_stream" "3xui-installer-mtproto"
     ufw allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
     ufw allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
     [[ -n "$s_cert" && -f "$s_cert" ]] && ufw allow "${HY2_PORT}/udp" >/dev/null 2>&1 || true && ufw allow "${TUIC_PORT}/udp" >/dev/null 2>&1 || true
@@ -445,8 +456,8 @@ configure_subscription() {
     fi
     systemctl stop x-ui >/dev/null 2>&1 || true
     sleep 1
-    local sub_port="2096"
-    local sub_path="/sub/"
+    local sub_port="${SUB_PORT:-2097}"
+    local sub_path="${SUB_PATH:-/sub/}"
     upsert_setting() {
         local k="$1" v="$2"
         sqlite3 "$XUI_DB" "INSERT INTO settings (key,value) SELECT '$k','$v' WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='$k'); UPDATE settings SET value='$v' WHERE key='$k';"
@@ -469,48 +480,50 @@ configure_subscription() {
 # ── 9. Финальная настройка и вывод ─────────────────────────────────────────
 write_nginx_and_display() {
     stage "Финальная настройка Nginx"
-    cat > /etc/nginx/sites-enabled/3xui-main.conf <<'NGINXEOF'
+    local wbp_clean="/${WBP}/"
+    wbp_clean=$(echo "$wbp_clean" | sed 's#//*#/#g')
+    cat > /etc/nginx/sites-enabled/3xui-main.conf <<NGINXEOF
 server {
     listen ${NGINX_PORT} ssl http2;
-    server_name ${domain};
+    server_name ${domain} _;
     ssl_certificate ${SSL_CERT};
     ssl_certificate_key ${SSL_KEY};
     ssl_protocols TLSv1.2 TLSv1.3;
     location = /sub { return 301 /sub/; }
     location /sub/ {
         proxy_pass http://127.0.0.1:${SUB_PORT}/sub/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
     }
     location /json/ {
         proxy_pass http://127.0.0.1:${SUB_PORT}/json/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
     }
-    location /${WBP}/ {
-        proxy_pass http://127.0.1:${PANEL_PORT}/${WBP}/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+    location ${wbp_clean} {
+        proxy_pass http://127.0.0.1:${PANEL_PORT}${wbp_clean};
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
     }
-    location /xhttp { grpc_pass grpc://127.0.0.1:2444; grpc_set_header Host $host; grpc_read_timeout 300s; grpc_send_timeout 300s; client_body_timeout 300s; }
-    location /vless { proxy_pass http://127.0.0.1:2445; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host $host; proxy_read_timeout 86400; }
-    location /trojan { grpc_pass grpc://127.0.0.1:2446; grpc_set_header Host $host; }
-    location /vmess { proxy_pass http://127.0.0.1:2447; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host $host; proxy_read_timeout 86400; }
-    location /ss { proxy_pass http://127.0.0.1:2448; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host $host; proxy_read_timeout 86400; }
-    location /mtproto { proxy_pass http://127.0.0.1:2449; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host $host; proxy_read_timeout 86400; }
+    location /xhttp { grpc_pass grpc://127.0.0.1:2444; grpc_set_header Host \$host; grpc_read_timeout 300s; grpc_send_timeout 300s; client_body_timeout 300s; }
+    location /vless { proxy_pass http://127.0.0.1:2445; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
+    location /trojan { grpc_pass grpc://127.0.0.1:2446; grpc_set_header Host \$host; }
+    location /vmess { proxy_pass http://127.0.0.1:2447; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
+    location /ss { proxy_pass http://127.0.0.1:2448; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
+    location /mtproto { proxy_pass http://127.0.0.1:2449; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
     location / { root /var/www/3xui-mask; index index.html; }
 }
 server {
     listen 80;
-    server_name ${domain};
-    location / { return 301 https://$host:${NGINX_PORT}$request_uri; }
+    server_name ${domain} _;
+    location / { return 301 https://\$host:${NGINX_PORT}\$request_uri; }
 }
 NGINXEOF
     nginx -t >/dev/null 2>&1 && systemctl restart nginx >/dev/null 2>&1 || true
@@ -518,16 +531,18 @@ NGINXEOF
     local proto_scheme="http"
     [[ "$SSL_MODE" != "none" ]] && proto_scheme="https"
     local panel_url sub_url
+    local panel_path="/${WBP}/"
+    panel_path=$(echo "$panel_path" | sed 's#//*#/#g')
+    local port_suffix=""
+    if [[ "${NGINX_PORT}" != "443" ]]; then
+        port_suffix=":${NGINX_PORT}"
+    fi
     if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
-        panel_url="https://${domain}/panel/"
-        sub_url="https://${domain}${SUB_PATH}"
+        panel_url="https://${domain}${port_suffix}${panel_path}"
+        sub_url="https://${domain}${port_suffix}${SUB_PATH}"
     else
-        if [[ -n "${PANEL_BASE_PATH:-}" && "$PANEL_BASE_PATH" != "/" ]]; then
-            panel_url="${proto_scheme}://${real_ip}/panel${PANEL_BASE_PATH}/"
-        else
-            panel_url="${proto_scheme}://${real_ip}/panel/"
-        fi
-        sub_url="${proto_scheme}://${real_ip}${SUB_PATH}"
+        panel_url="${proto_scheme}://${real_ip}${port_suffix}${panel_path}"
+        sub_url="${proto_scheme}://${real_ip}${port_suffix}${SUB_PATH}"
     fi
     echo -e "\n${G}[OK]${NC} Nginx перезапущен и проверен"
     echo -e "${C}────────────────────────────────────────────${NC}"
@@ -589,23 +604,28 @@ main() {
     configure_subscription
     install_fail2ban
     save_installer() {
-        if [[ -n "${INSTALLER_PATH:-}" ]]; then
-            cp -f "$0" "$INSTALLER_PATH" 2>/dev/null || true
-            chmod +x "$INSTALLER_PATH" 2>/dev/null || true
-            cat > /usr/local/bin/3xui-installer <<'CMD'
+        local target="/usr/local/bin/3xui-installer"
+        local target_sh="/usr/local/bin/3xui-installer.sh"
+        # Save the script source to a stable path so --uninstall works.
+        if [[ -f "$0" ]]; then
+            cp -f "$0" "$target_sh" 2>/dev/null || true
+        else
+            # When run via `bash -c "$(curl ...)"`, $0 is not a file; download canonical script.
+            curl -sSfL "https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh" -o "$target_sh" 2>/dev/null || true
+        fi
+        chmod +x "$target_sh" 2>/dev/null || true
+        cat > "$target" <<'CMD'
 #!/usr/bin/env bash
 exec bash /usr/local/bin/3xui-installer.sh "$@"
 CMD
-            chmod +x /usr/local/bin/3xui-installer 2>/dev/null || true
-            # Also copy the script itself to a stable location
-            if [[ "$0" != "$INSTALLER_PATH" ]]; then
-                cp -f "$0" "${INSTALLER_PATH}.sh" 2>/dev/null || true
-                chmod +x "${INSTALLER_PATH}.sh" 2>/dev/null || true
-            fi
+        chmod +x "$target" 2>/dev/null || true
+        # Backward compat for existing path var
+        if [[ -n "${INSTALLER_PATH:-}" && "${INSTALLER_PATH}" != "$target" ]]; then
+            cp -f "$target_sh" "$INSTALLER_PATH" 2>/dev/null || true
+            chmod +x "$INSTALLER_PATH" 2>/dev/null || true
         fi
     }
     save_installer
-    restart_x_ui
     write_nginx_and_display
 }
 main "$@"
