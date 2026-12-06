@@ -2,7 +2,7 @@
 set -uo pipefail
 
 # ── Цвета ───────────────────────────────────────────────────────────────────
-R='\033[0;31m'; G='\033[0;32m'; Y='\033[1;33m'; B='\033[0;34b'
+R='\033[0;31m'; G='\033[0;32m'; Y='\033[1;33m'; B='\033[0;34m'
 C='\033[0;36m'; M='\033[0;35m'; D='\033[2m'; NC='\033[0m'
 
 # ── ЛОГО СТАРТА ──────────────────────────────────────────────────────────────
@@ -21,45 +21,6 @@ show_start() {
     echo ""
 }
 
-# ── ФИНАЛ СТАТУСА ──────────────────────────────────────────────────────────
-show_final() {
-    local proto_scheme="http"
-    [[ "$SSL_MODE" != "none" ]] && proto_scheme="https"
-    local panel_url sub_url
-    local panel_path="/${WBP}/"
-    panel_path=$(echo "$panel_path" | sed 's#//*#/#g')
-    local port_suffix=""
-    if [[ "${NGINX_PORT}" != "443" ]]; then
-        port_suffix=":${NGINX_PORT}"
-    fi
-    if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
-        panel_url="https://${domain}${port_suffix}${panel_path}"
-        sub_url="https://${domain}${port_suffix}${SUB_PATH}"
-    else
-        panel_url="${proto_scheme}://${real_ip}${port_suffix}${panel_path}"
-        sub_url="${proto_scheme}://${real_ip}${port_suffix}${SUB_PATH}"
-    fi
-
-    clear
-    echo -e "${C}
-  _   _    _____    _____    _____    _____ \n | | | |  / __ \\  / __ \\  / __ \\  / __ \\ \\\\\n | | | | / |  | |/ |  | |/ |  | |/ |  | |\n | | | |/ | |  | | | |  | | | |  | | |  | |\n | |__| | | |__| | | |__| | | |__| | |__| |\n  \\\\____/  \\\\_|  |_/ \\\\____/  \\\\____/  \\\\____/  \\\\____/ \n  Установка завершена!\n  ${NC}"
-    echo ""
-    echo -e "${G}────────────────────────────────────────────${NC}"
-    echo -e "  ${C}Логин:${NC}     ${USERNAME}"
-    echo -e "  ${C}Пароль:${NC}    ${PASSWORD}"
-    echo -e "  ${C}Порт панели:${NC} ${PANEL_PORT}"
-    echo -e "  ${C}URL панели:${NC}  ${panel_url}"
-    echo -e "  ${C}URL подписки:${NC}${sub_url}"
-    echo -e "  ${C}IP сервера:${NC}  ${real_ip}"
-    echo -e "  ${C}Protocols:${NC}   REALITY, Hysteria2, XHTTP, VLESS-WS, Trojan-gRPC, VMess-WS, Shadowsocks-WS, TUIC, MTProto-WS"
-    echo -e "${G}────────────────────────────────────────────${NC}"
-    echo ""
-    echo -e "${Y}SSH пароль:${NC} ai28gSwzaA8ILNl_Ny (сменить рекомендуется)"
-    echo ""
-    echo -e "${C}Нажмите Enter для выхода...${NC}"
-    read -r
-    exit 0
-}
 
 # ── Глобальные переменные ──────────────────────────────────────────────────
 INSTALLER_PATH="/usr/local/bin/3xui-installer"
@@ -69,7 +30,7 @@ XUI_DB="/etc/x-ui/x-ui.db"
 CERT_DIR="/root/cert"
 LOG="/var/log/3xui-installer.log"
 SUB_PATH="/sub/"
-SUB_PORT="2096"
+SUB_PORT="2097"
 
 REALITY_PORT=""
 HY2_PORT="2443"
@@ -149,8 +110,14 @@ gen_hex()  { openssl rand -hex "${1:-8}"; }
 gen_pass() { openssl rand -base64 32 | tr -dc 'a-zA-Z0-9' | head -c "${1:-16}"; }
 
 get_ip() {
-    local ip
-    ip=$(hostname -I 2>/dev/null | awk '{print $1}' || curl -sSfL https://ifconfig.me || curl -sSfL https://api.ipify.org)
+    local ip=""
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+    if [[ -z "$ip" ]]; then
+        ip=$(curl -4 -sSfL --max-time 5 https://api.ipify.org 2>/dev/null || true)
+    fi
+    if [[ -z "$ip" ]]; then
+        ip=$(curl -4 -sSfL --max-time 5 https://ifconfig.me 2>/dev/null || true)
+    fi
     echo "$ip"
 }
 
@@ -188,6 +155,9 @@ setup_panel() {
     WBP=$(ask "WebBasePath панели [random]: " "")
     if [[ -z "$WBP" ]]; then
         WBP=$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 18)
+    else
+        WBP=$(echo "$WBP" | tr -cd 'a-zA-Z0-9_-')
+        [[ -z "$WBP" ]] && WBP=$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 18)
     fi
     upsert_setting webPort "$PANEL_PORT"
     upsert_setting webBasePath "/${WBP}/"
@@ -220,45 +190,58 @@ setup_ssl() {
     stage "Настройка SSL"
     local cdir="${CERT_DIR}/ip"
     mkdir -p "$cdir"
-    if [[ -s "/root/.acme.sh/${domain}_ecc/fullchain.cer" && -s "/root/.acme.sh/${domain}_ecc/${domain}.key" ]]; then
-        info "Найден существующий LE-сертификат, переиспользуем..."
-        cp -f /root/.acme.sh/${domain}_ecc/fullchain.cer "$cdir/fullchain.pem"
-        cp -f /root/.acme.sh/${domain}_ecc/${domain}.key "$cdir/privkey.pem"
-        SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
-        SSL_MODE="ip"
-    elif [[ -s "/root/.acme.sh/${domain}_ecc/fullchain.cer" ]]; then
-        cp -f /root/.acme.sh/${domain}_ecc/fullchain.cer "$cdir/fullchain.pem"
-        cp -f /root/.acme.sh/${domain}_ecc/${domain}.key "$cdir/privkey.pem"
-        SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
-        SSL_MODE="ip"
-    else
-        systemctl stop nginx >/dev/null 2>&1 || true
-        sleep 1
-        ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
-        ~/.acme.sh/acme.sh --issue -d "$domain" --standalone --server letsencrypt \
-            --certificate-profile shortlived --days 6 --httpport 80 --force >/dev/null 2>&1
-        if [[ $? -ne 0 ]]; then
-            warn "Let's Encrypt не выдал сертификат. Генерирую self-signed..."
-            openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-                -days 3650 -keyout "$cdir/privkey.pem" -out "$cdir/fullchain.pem" \
-                -subj "/CN=${domain}" -addext "subjectAltName=IP:${domain}" 2>/dev/null
-            chmod 600 "$cdir/privkey.pem" 2>/dev/null; chmod 644 "$cdir/fullchain.pem" 2>/dev/null
+
+    domain=$(ask "Домен (пусто = только IP): " "${domain:-}")
+    domain="${domain#https://}"; domain="${domain#http://}"; domain="${domain%%/*}"
+    domain="${domain#.}"; domain="${domain%.}"
+
+    local host="${domain:-$real_ip}"
+
+    if [[ -n "$domain" ]]; then
+        if [[ -s "/root/.acme.sh/${domain}_ecc/fullchain.cer" && -s "/root/.acme.sh/${domain}_ecc/${domain}.key" ]]; then
+            info "Найден существующий LE-сертификат, переиспользуем..."
+            cp -f "/root/.acme.sh/${domain}_ecc/fullchain.cer" "$cdir/fullchain.pem"
+            cp -f "/root/.acme.sh/${domain}_ecc/${domain}.key" "$cdir/privkey.pem"
             SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
-            SSL_MODE="selfsigned"
-            warn "Self-signed SSL: в Clash/Incy нужно доверить сертификат."
+            SSL_MODE="domain"
         else
-            ~/.acme.sh/acme.sh --installcert -d "$domain" --ecc \
-                --key-file "$cdir/privkey.pem" --fullchain-file "$cdir/fullchain.pem" \
-                --reloadcmd "systemctl restart x-ui" >/dev/null 2>&1 || true
-            chmod 600 "$cdir/privkey.pem" 2>/dev/null; chmod 644 "$cdir/fullchain.pem" 2>/dev/null
-            SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
-            SSL_MODE="ip"
+            systemctl stop nginx >/dev/null 2>&1 || true
+            sleep 1
+            if [[ ! -x "$HOME/.acme.sh/acme.sh" ]]; then
+                curl -sSfL https://get.acme.sh | sh -s email=admin@${domain} >/dev/null 2>&1 || true
+            fi
+            ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
+            ~/.acme.sh/acme.sh --issue -d "$domain" --standalone --server letsencrypt \
+                --httpport 80 --force >/dev/null 2>&1
+            if [[ $? -ne 0 ]]; then
+                warn "Let's Encrypt не выдал сертификат. Генерирую self-signed..."
+                openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+                    -days 3650 -keyout "$cdir/privkey.pem" -out "$cdir/fullchain.pem" \
+                    -subj "/CN=${domain}" -addext "subjectAltName=DNS:${domain}" 2>/dev/null
+                chmod 600 "$cdir/privkey.pem" 2>/dev/null; chmod 644 "$cdir/fullchain.pem" 2>/dev/null
+                SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
+                SSL_MODE="selfsigned"
+                warn "Self-signed SSL: клиентам нужно доверить сертификат."
+            else
+                ~/.acme.sh/acme.sh --installcert -d "$domain" --ecc \
+                    --key-file "$cdir/privkey.pem" --fullchain-file "$cdir/fullchain.pem" \
+                    --reloadcmd "systemctl reload nginx" >/dev/null 2>&1 || true
+                chmod 600 "$cdir/privkey.pem" 2>/dev/null; chmod 644 "$cdir/fullchain.pem" 2>/dev/null
+                SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
+                SSL_MODE="domain"
+            fi
         fi
+    else
+        openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -days 3650 -keyout "$cdir/privkey.pem" -out "$cdir/fullchain.pem" \
+            -subj "/CN=${host}" -addext "subjectAltName=IP:${host}" 2>/dev/null
+        chmod 600 "$cdir/privkey.pem" 2>/dev/null; chmod 644 "$cdir/fullchain.pem" 2>/dev/null
+        SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
+        SSL_MODE="selfsigned"
+        info "Self-signed SSL сертификат создан для ${host}"
     fi
+
     chmod 644 "$SSL_CERT" 2>/dev/null || true; chmod 600 "$SSL_KEY" 2>/dev/null || true
-    if [[ "$SSL_MODE" == "selfsigned" && -n "$SSL_CERT" && -f "$SSL_CERT" ]]; then
-        nginx -t && systemctl reload nginx >/dev/null 2>&1 || true
-    fi
 }
 
 # ── 5. Nginx reverse proxy ──────────────────────────────────────────────────
@@ -267,56 +250,10 @@ configure_nginx() {
     NGINX_PORT=$(ask "Порт Nginx [443]: " "443")
     [[ "$NGINX_PORT" =~ ^[0-9]+$ ]] || NGINX_PORT="443"
     ufw allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
+    ufw allow 80/tcp >/dev/null 2>&1 || true
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
     mkdir -p /etc/nginx/sites-enabled /var/www/3xui-mask
     echo -e '<!doctype html><html><head><meta charset="utf-8"><title>Welcome</title></head><body><h1>It works</h1></body></html>' > /var/www/3xui-mask/index.html
-    local wbp_clean="/${WBP}/"
-    wbp_clean=$(echo "$wbp_clean" | sed 's#//*#/#g')
-    cat > /etc/nginx/sites-enabled/3xui-main.conf <<NGINXEOF
-server {
-    listen ${NGINX_PORT} ssl http2;
-    server_name ${domain} _;
-    ssl_certificate ${SSL_CERT};
-    ssl_certificate_key ${SSL_KEY};
-    ssl_protocols TLSv1.2 TLSv1.3;
-    location = /sub { return 301 /sub/; }
-    location /sub/ {
-        proxy_pass http://127.0.0.1:${SUB_PORT}/sub/;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-    location /json/ {
-        proxy_pass http://127.0.0.1:${SUB_PORT}/json/;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-    }
-    location ${wbp_clean} {
-        proxy_pass http://127.0.0.1:${PANEL_PORT}${wbp_clean};
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-    location /xhttp { grpc_pass grpc://127.0.0.1:2444; grpc_set_header Host \$host; grpc_read_timeout 300s; grpc_send_timeout 300s; client_body_timeout 300s; }
-    location /vless { proxy_pass http://127.0.0.1:2445; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
-    location /trojan { grpc_pass grpc://127.0.0.1:2446; grpc_set_header Host \$host; }
-    location /vmess { proxy_pass http://127.0.0.1:2447; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
-    location /ss { proxy_pass http://127.0.0.1:2448; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
-    location /mtproto { proxy_pass http://127.0.0.1:2449; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
-    location / { root /var/www/3xui-mask; index index.html; }
-}
-server {
-    listen 80;
-    server_name ${domain} _;
-    location / { return 301 https://\$host:${NGINX_PORT}\$request_uri; }
-}
-NGINXEOF
-    nginx -t >/dev/null 2>&1 && systemctl restart nginx >/dev/null 2>&1 || true
 }
 
 # ── 6. Создание inbounds через SQLite ───────────────────────────────────────
@@ -356,11 +293,22 @@ configure_protocols() {
     sqlite3 "$XUI_DB" "DELETE FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || true
     add_inbound() {
         local remark="${1:-}" port="${2:-}" proto="${3:-}" listen_addr="${4:-}" settings="${5:-}" stream="${6:-}" tag="${7:-}"
-        sqlite3 "$XUI_DB" "INSERT INTO inbounds (user_id, remark, enable, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1, '${remark}', 1, '${listen_addr}', ${port}, '${proto}', '${settings}', '${stream}', '${tag}', '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]}');" 2>/dev/null || true
-        [[ $? -eq 0 ]] && info "  ${M}${remark}${NC} ? (порт ${port})" || err "  ${remark}: не удалось добавить"
+        local sql_remark sql_listen sql_proto sql_settings sql_stream sql_tag
+        sql_remark=${remark//\'/\'\'}
+        sql_listen=${listen_addr//\'/\'\'}
+        sql_proto=${proto//\'/\'\'}
+        sql_settings=${settings//\'/\'\'}
+        sql_stream=${stream//\'/\'\'}
+        sql_tag=${tag//\'/\'\'}
+        sqlite3 "$XUI_DB" "INSERT INTO inbounds (user_id, remark, enable, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1, '${sql_remark}', 1, '${sql_listen}', ${port}, '${sql_proto}', '${sql_settings}', '${sql_stream}', '${sql_tag}', '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]}');" 2>/dev/null
+        if [[ $? -eq 0 ]]; then
+            info "  ${M}${remark}${NC} ✓ (порт ${port})"
+        else
+            err "  ${remark}: не удалось добавить"
+        fi
     }
     local s_cert="${SSL_CERT:-}" s_key="${SSL_KEY:-}"
-    local add_inbound reality_settings reality_stream hy2_settings hy2_stream xhttp_settings xhttp_stream vlessws_settings vlessws_stream trojan_settings trojan_stream vmess_settings vmess_stream ss_settings ss_stream tuic_settings mt_settings mt_stream
+    local reality_settings reality_stream hy2_settings hy2_stream xhttp_settings xhttp_stream vlessws_settings vlessws_stream trojan_settings trojan_stream vmess_settings vmess_stream ss_settings ss_stream tuic_settings mt_settings mt_stream
     reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"reality@3xui\"}],\"decryption\":\"none\",\"fallbacks\":[]}"
     reality_stream="{\"network\":\"tcp\",\"security\":\"reality\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"realitySettings\":{\"show\":false,\"xver\":0,\"dest\":\"www.google.com:443\",\"serverNames\":[\"www.google.com\",\"google.com\"],\"privateKey\":\"${rprivate}\",\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false,\"header\":{\"type\":\"none\"}}}"
     add_inbound "REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "3xui-installer-reality"
@@ -465,7 +413,7 @@ configure_subscription() {
     upsert_setting "subEnable" "true"
     upsert_setting "subPort" "$sub_port"
     upsert_setting "subPath" "$sub_path"
-    upsert_setting "subListen" "0.0.0.0"
+    upsert_setting "subListen" "127.0.0.1"
     upsert_setting "subJsonPath" "/json/"
     upsert_setting "subJsonEnable" "true"
     upsert_setting "subClashPath" "/owaq9r7z24srfudw/"
@@ -482,10 +430,12 @@ write_nginx_and_display() {
     stage "Финальная настройка Nginx"
     local wbp_clean="/${WBP}/"
     wbp_clean=$(echo "$wbp_clean" | sed 's#//*#/#g')
+    local server_names="_"
+    [[ -n "${domain:-}" ]] && server_names="${domain} _"
     cat > /etc/nginx/sites-enabled/3xui-main.conf <<NGINXEOF
 server {
     listen ${NGINX_PORT} ssl http2;
-    server_name ${domain} _;
+    server_name ${server_names};
     ssl_certificate ${SSL_CERT};
     ssl_certificate_key ${SSL_KEY};
     ssl_protocols TLSv1.2 TLSv1.3;
@@ -522,14 +472,19 @@ server {
 }
 server {
     listen 80;
-    server_name ${domain} _;
+    server_name ${server_names};
     location / { return 301 https://\$host:${NGINX_PORT}\$request_uri; }
 }
 NGINXEOF
-    nginx -t >/dev/null 2>&1 && systemctl restart nginx >/dev/null 2>&1 || true
+    if nginx -t >/dev/null 2>&1; then
+        systemctl restart nginx >/dev/null 2>&1 || true
+        info "Nginx перезапущен и проверен"
+    else
+        err "Nginx config test failed (nginx -t). Проверьте /etc/nginx/sites-enabled/3xui-main.conf"
+        nginx -t 2>&1 | tail -n 10 || true
+    fi
     restart_x_ui
-    local proto_scheme="http"
-    [[ "$SSL_MODE" != "none" ]] && proto_scheme="https"
+    local proto_scheme="https"
     local panel_url sub_url
     local panel_path="/${WBP}/"
     panel_path=$(echo "$panel_path" | sed 's#//*#/#g')
@@ -537,14 +492,9 @@ NGINXEOF
     if [[ "${NGINX_PORT}" != "443" ]]; then
         port_suffix=":${NGINX_PORT}"
     fi
-    if [[ "$SSL_MODE" == "domain" && -n "$domain" ]]; then
-        panel_url="https://${domain}${port_suffix}${panel_path}"
-        sub_url="https://${domain}${port_suffix}${SUB_PATH}"
-    else
-        panel_url="${proto_scheme}://${real_ip}${port_suffix}${panel_path}"
-        sub_url="${proto_scheme}://${real_ip}${port_suffix}${SUB_PATH}"
-    fi
-    echo -e "\n${G}[OK]${NC} Nginx перезапущен и проверен"
+    local public_host="${domain:-$real_ip}"
+    panel_url="${proto_scheme}://${public_host}${port_suffix}${panel_path}"
+    sub_url="${proto_scheme}://${public_host}${port_suffix}${SUB_PATH}"
     echo -e "${C}────────────────────────────────────────────${NC}"
     echo -e "  ${C}Логин:${NC}     ${USERNAME}"
     echo -e "  ${C}Пароль:${NC}    ${PASSWORD}"
@@ -554,7 +504,7 @@ NGINXEOF
     echo -e "  ${C}IP сервера:${NC}  ${real_ip}"
     echo -e "  ${C}Protocols:${NC}   REALITY, Hysteria2, XHTTP, VLESS-WS, Trojan-gRPC, VMess-WS, Shadowsocks-WS, TUIC, MTProto-WS"
     echo -e "${C}────────────────────────────────────────────${NC}"
-    echo -e "${Y}SSH пароль:${NC} ai28gSwzaA8ILNl_Ny (сменить рекомендуется)"
+    echo -e "${Y}Важно:${NC} смените пароль SSH, если используете парольную аутентификацию."
     echo ""
     echo -e "${C}Нажмите Enter для выхода...${NC}"
     read -r
@@ -597,8 +547,8 @@ main() {
     install_base
     install_3xui
     setup_panel
-    setup_ssl
     configure_nginx
+    setup_ssl
     setup_masking() { :; }
     configure_protocols
     configure_subscription
@@ -607,10 +557,16 @@ main() {
         local target="/usr/local/bin/3xui-installer"
         local target_sh="/usr/local/bin/3xui-installer.sh"
         # Save the script source to a stable path so --uninstall works.
-        if [[ -f "$0" ]]; then
-            cp -f "$0" "$target_sh" 2>/dev/null || true
+        local src=""
+        if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" && "${BASH_SOURCE[0]}" != "bash" ]]; then
+            src="${BASH_SOURCE[0]}"
+        elif [[ -f "$0" && "$0" == *.sh ]]; then
+            src="$0"
+        fi
+        if [[ -n "$src" ]]; then
+            cp -f "$src" "$target_sh" 2>/dev/null || true
         else
-            # When run via `bash -c "$(curl ...)"`, $0 is not a file; download canonical script.
+            # When run via `bash -c "$(curl ...)"`, $0 is not a script file; download canonical script.
             curl -sSfL "https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh" -o "$target_sh" 2>/dev/null || true
         fi
         chmod +x "$target_sh" 2>/dev/null || true
