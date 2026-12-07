@@ -288,49 +288,93 @@ setup_ssl() {
             fi
         fi
     else
-        # No domain: try Let's Encrypt for IP (short-lived profile) first, fallback to self-signed.
+        # No domain: try trusted cert for nip.io/sslip.io hostname first (works without owning a domain),
+        # then LE IP cert (short-lived), then self-signed fallback.
         local le_ok=0
+        local auto_domain=""
         if [[ -n "$real_ip" ]]; then
-            if [[ -s "/root/.acme.sh/${real_ip}_ecc/fullchain.cer" && -s "/root/.acme.sh/${real_ip}_ecc/${real_ip}.key" ]]; then
-                info "Найден существующий LE IP-сертификат, переиспользуем..."
-                cp -f "/root/.acme.sh/${real_ip}_ecc/fullchain.cer" "$cdir/fullchain.pem"
-                cp -f "/root/.acme.sh/${real_ip}_ecc/${real_ip}.key" "$cdir/privkey.pem"
-                SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
-                SSL_MODE="ip"
-                le_ok=1
-            else
+            # Reuse existing sslip/nip cert if present
+            for d in "${real_ip}.sslip.io" "${real_ip}.nip.io"; do
+                if [[ -s "/root/.acme.sh/${d}_ecc/fullchain.cer" && -s "/root/.acme.sh/${d}_ecc/${d}.key" ]]; then
+                    cp -f "/root/.acme.sh/${d}_ecc/fullchain.cer" "$cdir/fullchain.pem"
+                    cp -f "/root/.acme.sh/${d}_ecc/${d}.key" "$cdir/privkey.pem"
+                    SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
+                    SSL_MODE="domain"
+                    domain="$d"
+                    host="$d"
+                    le_ok=1
+                    info "Найден существующий LE-сертификат для ${d}, переиспользуем."
+                    break
+                fi
+            done
+
+            if [[ "$le_ok" -ne 1 ]]; then
                 systemctl stop nginx >/dev/null 2>&1 || true
                 sleep 1
                 if [[ ! -x "$HOME/.acme.sh/acme.sh" ]]; then
                     curl -sSfL https://get.acme.sh | sh -s email=admin@example.com >/dev/null 2>&1 || true
                 fi
                 ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
-                info "Пробуем получить Let's Encrypt сертификат для IP (${real_ip})..."
-                ~/.acme.sh/acme.sh --issue -d "$real_ip" --standalone --server letsencrypt \
-                    --certificate-profile shortlived --days 6 --httpport 80 --force >>"$LOG" 2>&1
-                if [[ $? -eq 0 && -s "/root/.acme.sh/${real_ip}_ecc/fullchain.cer" ]]; then
-                    ~/.acme.sh/acme.sh --installcert -d "$real_ip" --ecc \
-                        --key-file "$cdir/privkey.pem" --fullchain-file "$cdir/fullchain.pem" \
-                        --reloadcmd "systemctl reload nginx" >>"$LOG" 2>&1 || true
-                    if [[ -s "$cdir/fullchain.pem" && -s "$cdir/privkey.pem" ]]; then
+
+                # Try sslip.io / nip.io (normal domain cert, trusted by Android clients)
+                for d in "${real_ip}.sslip.io" "${real_ip}.nip.io"; do
+                    info "Пробуем получить Let's Encrypt сертификат для ${d}..."
+                    ~/.acme.sh/acme.sh --issue -d "$d" --standalone --server letsencrypt \
+                        --httpport 80 --force >>"$LOG" 2>&1
+                    if [[ $? -eq 0 && -s "/root/.acme.sh/${d}_ecc/fullchain.cer" ]]; then
+                        ~/.acme.sh/acme.sh --installcert -d "$d" --ecc \
+                            --key-file "$cdir/privkey.pem" --fullchain-file "$cdir/fullchain.pem" \
+                            --reloadcmd "systemctl reload nginx" >>"$LOG" 2>&1 || true
+                        if [[ -s "$cdir/fullchain.pem" && -s "$cdir/privkey.pem" ]]; then
+                            SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
+                            SSL_MODE="domain"
+                            domain="$d"
+                            host="$d"
+                            le_ok=1
+                            info "LE сертификат установлен для ${d} (доверенный)."
+                            break
+                        fi
+                    fi
+                done
+
+                # Try LE IP short-lived cert as next fallback
+                if [[ "$le_ok" -ne 1 ]]; then
+                    if [[ -s "/root/.acme.sh/${real_ip}_ecc/fullchain.cer" && -s "/root/.acme.sh/${real_ip}_ecc/${real_ip}.key" ]]; then
+                        cp -f "/root/.acme.sh/${real_ip}_ecc/fullchain.cer" "$cdir/fullchain.pem"
+                        cp -f "/root/.acme.sh/${real_ip}_ecc/${real_ip}.key" "$cdir/privkey.pem"
                         SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
                         SSL_MODE="ip"
                         le_ok=1
-                        info "LE IP-сертификат установлен (short-lived, автообновление через acme.sh)."
+                        info "Найден существующий LE IP-сертификат, переиспользуем."
+                    else
+                        info "Пробуем получить Let's Encrypt сертификат для IP (${real_ip})..."
+                        ~/.acme.sh/acme.sh --issue -d "$real_ip" --standalone --server letsencrypt \
+                            --certificate-profile shortlived --days 6 --httpport 80 --force >>"$LOG" 2>&1
+                        if [[ $? -eq 0 && -s "/root/.acme.sh/${real_ip}_ecc/fullchain.cer" ]]; then
+                            ~/.acme.sh/acme.sh --installcert -d "$real_ip" --ecc \
+                                --key-file "$cdir/privkey.pem" --fullchain-file "$cdir/fullchain.pem" \
+                                --reloadcmd "systemctl reload nginx" >>"$LOG" 2>&1 || true
+                            if [[ -s "$cdir/fullchain.pem" && -s "$cdir/privkey.pem" ]]; then
+                                SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
+                                SSL_MODE="ip"
+                                le_ok=1
+                                info "LE IP-сертификат установлен (short-lived)."
+                            fi
+                        fi
                     fi
                 fi
             fi
         fi
 
         if [[ "$le_ok" -ne 1 ]]; then
-            warn "Не удалось получить доверенный сертификат для IP. Генерирую self-signed..."
+            warn "Не удалось получить доверенный сертификат. Генерирую self-signed..."
             openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
                 -days 3650 -keyout "$cdir/privkey.pem" -out "$cdir/fullchain.pem" \
                 -subj "/CN=${host}" -addext "subjectAltName=IP:${host}" 2>/dev/null
             chmod 600 "$cdir/privkey.pem" 2>/dev/null; chmod 644 "$cdir/fullchain.pem" 2>/dev/null
             SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
             SSL_MODE="selfsigned"
-            warn "Self-signed SSL: браузер/клиенты могут требовать доверие сертификату."
+            warn "Self-signed SSL: Incy/браузер могут отклонять HTTPS (нужен домен или доверенный cert)."
         fi
     fi
 
