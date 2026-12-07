@@ -121,6 +121,52 @@ get_ip() {
     echo "$ip"
 }
 
+get_country_code() {
+    local ip="${1:-}" code=""
+    if [[ -n "$ip" ]]; then
+        code=$(curl -4 -sSfL --max-time 5 "https://ipapi.co/${ip}/country/" 2>/dev/null | tr -d '\r\n' | grep -E '^[A-Z]{2}$' || true)
+        if [[ -z "$code" ]]; then
+            code=$(curl -4 -sSfL --max-time 5 "https://ipwho.is/${ip}?fields=country_code" 2>/dev/null | sed -n 's/.*"country_code":"\([A-Z][A-Z]\)".*/\1/p' || true)
+        fi
+        if [[ -z "$code" ]]; then
+            code=$(curl -4 -sSfL --max-time 5 "https://ipinfo.io/${ip}/country" 2>/dev/null | tr -d '\r\n' | grep -E '^[A-Z]{2}$' || true)
+        fi
+        if [[ -z "$code" ]]; then
+            code=$(curl -4 -sSfL --max-time 5 "http://ip-api.com/line/${ip}?fields=countryCode" 2>/dev/null | tr -d '\r\n' | grep -E '^[A-Z]{2}$' | head -n1 || true)
+        fi
+    fi
+    # Fallback: let provider detect external IP
+    if [[ -z "$code" ]]; then
+        code=$(curl -4 -sSfL --max-time 5 "https://ipapi.co/country/" 2>/dev/null | tr -d '\r\n' | grep -E '^[A-Z]{2}$' || true)
+    fi
+    if [[ -z "$code" ]]; then
+        code=$(curl -4 -sSfL --max-time 5 "https://ipwho.is/?fields=country_code" 2>/dev/null | sed -n 's/.*"country_code":"\([A-Z][A-Z]\)".*/\1/p' || true)
+    fi
+    if [[ -z "$code" ]]; then
+        code=$(curl -4 -sSfL --max-time 5 "https://ipinfo.io/country" 2>/dev/null | tr -d '\r\n' | grep -E '^[A-Z]{2}$' || true)
+    fi
+    echo "${code^^}"
+}
+
+flag_from_country_code() {
+    local cc="${1:-}"
+    cc=$(echo "$cc" | tr '[:lower:]' '[:upper:]')
+    [[ "$cc" =~ ^[A-Z]{2}$ ]] || { echo ""; return 0; }
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c "cc='$cc'; print(chr(0x1F1E6+ord(cc[0])-65)+chr(0x1F1E6+ord(cc[1])-65), end='')" 2>/dev/null && return 0
+    fi
+    if command -v python >/dev/null 2>&1; then
+        python -c "cc='$cc'; print(chr(0x1F1E6+ord(cc[0])-65)+chr(0x1F1E6+ord(cc[1])-65), end='')" 2>/dev/null && return 0
+    fi
+    # bash printf \U fallback
+    local c1 c2 o1 o2
+    c1=$(printf '%d' "'${cc:0:1}")
+    c2=$(printf '%d' "'${cc:1:1}")
+    o1=$((0x1F1E6 + c1 - 65))
+    o2=$((0x1F1E6 + c2 - 65))
+    printf "\\U$(printf '%08X' "$o1")\\U$(printf '%08X' "$o2")" 2>/dev/null || true
+}
+
 # ── 1. Установка зависимостей ───────────────────────────────────────────────
 install_base() {
     stage "Обновление пакетов"
@@ -280,6 +326,14 @@ configure_protocols() {
     systemctl stop x-ui >/dev/null 2>&1 || true
     sleep 1
     local real_ip; real_ip=$(get_ip)
+    local country_code; country_code=$(get_country_code "$real_ip")
+    local country_flag; country_flag=$(flag_from_country_code "$country_code")
+    local remark_prefix=""
+    if [[ -n "$country_flag" ]]; then
+        remark_prefix="${country_flag} "
+    elif [[ -n "$country_code" ]]; then
+        remark_prefix="[${country_code}] "
+    fi
     REALITY_PORT=$(shuf -i 10000-60000 -n 1)
     local pub_host="${domain:-$real_ip}"
     local vuuid; vuuid=$(gen_uuid)
@@ -321,32 +375,32 @@ configure_protocols() {
     local reality_settings reality_stream hy2_settings hy2_stream xhttp_settings xhttp_stream vlessws_settings vlessws_stream trojan_settings trojan_stream vmess_settings vmess_stream ss_settings ss_stream tuic_settings mt_settings mt_stream
     reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"reality@3xui\"}],\"decryption\":\"none\",\"fallbacks\":[]}"
     reality_stream="{\"network\":\"tcp\",\"security\":\"reality\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"realitySettings\":{\"show\":false,\"xver\":0,\"dest\":\"www.google.com:443\",\"serverNames\":[\"www.google.com\",\"google.com\"],\"privateKey\":\"${rprivate}\",\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false,\"header\":{\"type\":\"none\"}}}"
-    add_inbound "REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "3xui-installer-reality"
+    add_inbound "${remark_prefix}REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "3xui-installer-reality"
     hy2_settings="{\"version\":2,\"clients\":[{\"email\":\"hy2@3xui\",\"auth\":\"${huuid}\",\"subId\":\"\"}]}"
     hy2_stream="{\"network\":\"hysteria\",\"security\":\"tls\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"tlsSettings\":{\"serverName\":\"${pub_host}\",\"minVersion\":\"1.2\",\"maxVersion\":\"1.3\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"hysteriaSettings\":{\"version\":2}}"
-    add_inbound "Hysteria2" "$HY2_PORT" "hysteria" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
+    add_inbound "${remark_prefix}Hysteria2" "$HY2_PORT" "hysteria" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
     xhttp_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"xhttp@3xui\"}],\"decryption\":\"none\"}"
     xhttp_stream="{\"network\":\"xhttp\",\"security\":\"tls\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"xhttpSettings\":{\"path\":\"/xhttp\",\"host\":\"\",\"headers\":{}}}"
-    add_inbound "XHTTP" "2444" "vless" "127.0.0.1" "$xhttp_settings" "$xhttp_stream" "3xui-installer-xhttp"
+    add_inbound "${remark_prefix}XHTTP" "2444" "vless" "127.0.0.1" "$xhttp_settings" "$xhttp_stream" "3xui-installer-xhttp"
     vlessws_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vless-ws@3xui\"}],\"decryption\":\"none\"}"
     vlessws_stream="{\"network\":\"ws\",\"security\":\"tls\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"wsSettings\":{\"path\":\"/vless\",\"headers\":{}}}"
-    add_inbound "VLESS-WebSocket" "2445" "vless" "127.0.0.1" "$vlessws_settings" "$vlessws_stream" "3xui-installer-vless-ws"
+    add_inbound "${remark_prefix}VLESS-WebSocket" "2445" "vless" "127.0.0.1" "$vlessws_settings" "$vlessws_stream" "3xui-installer-vless-ws"
     trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"trojan@3xui\"}],\"fallbacks\":[]}"
     trojan_stream="{\"network\":\"grpc\",\"security\":\"tls\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"grpcSettings\":{\"serviceName\":\"trojan\"}}}"
-    add_inbound "Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "3xui-installer-trojan"
+    add_inbound "${remark_prefix}Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "3xui-installer-trojan"
     vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]}"
     vmess_stream="{\"network\":\"ws\",\"security\":\"tls\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}"
-    add_inbound "VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
+    add_inbound "${remark_prefix}VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
     ss_pass=$(openssl rand -base64 16)
     ss_settings="{\"method\":\"2022-blake3-aes-128-gcm\",\"password\":\"${ss_pass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"$(openssl rand -base64 16 | tr -d '=+' | head -c 24)\",\"subId\":\"\"}]}"
     ss_stream="{\"network\":\"ws\",\"security\":\"tls\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"tlsSettings\":{\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"wsSettings\":{\"path\":\"/ss\",\"headers\":{}}}"
-    add_inbound "Shadowsocks-WS" "2448" "shadowsocks" "127.0.0.1" "$ss_settings" "$ss_stream" "3xui-installer-ss"
+    add_inbound "${remark_prefix}Shadowsocks-WS" "2448" "shadowsocks" "127.0.0.1" "$ss_settings" "$ss_stream" "3xui-installer-ss"
     tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${tuuid}\",\"id\":\"\",\"password\":\"${tupass}\",\"email\":\"tuic@3xui\"}]}"
-    add_inbound "TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "3xui-installer-tuic"
+    add_inbound "${remark_prefix}TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "3xui-installer-tuic"
     mtsecret="ee$(openssl rand -hex 16)"
     mt_settings="{\"users\":[{\"secret\":\"${mtsecret}\",\"email\":\"mtproto@3xui\"}]}"
     mt_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"same\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/mtproto\",\"headers\":{}}}"
-    add_inbound "MTProto-WS" "2449" "mtproto" "127.0.0.1" "$mt_settings" "$mt_stream" "3xui-installer-mtproto"
+    add_inbound "${remark_prefix}MTProto-WS" "2449" "mtproto" "127.0.0.1" "$mt_settings" "$mt_stream" "3xui-installer-mtproto"
     ufw allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
     ufw allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
     [[ -n "$s_cert" && -f "$s_cert" ]] && ufw allow "${HY2_PORT}/udp" >/dev/null 2>&1 || true && ufw allow "${TUIC_PORT}/udp" >/dev/null 2>&1 || true
@@ -419,13 +473,19 @@ configure_subscription() {
     [[ "$sub_path" == */ ]] || sub_path="${sub_path}/"
     [[ "$sub_path" == /* ]] || sub_path="/${sub_path}"
     local public_host="${domain:-$real_ip}"
-    local port_suffix=""
-    if [[ "${NGINX_PORT:-443}" != "443" ]]; then
-        port_suffix=":${NGINX_PORT}"
+    local sub_scheme="https"
+    local sub_port_suffix=""
+    if [[ "${SSL_MODE:-selfsigned}" != "domain" ]]; then
+        # For IP/self-signed installs, use plain HTTP for subscription to avoid client TLS trust errors.
+        sub_scheme="http"
+    else
+        if [[ "${NGINX_PORT:-443}" != "443" ]]; then
+            sub_port_suffix=":${NGINX_PORT}"
+        fi
     fi
     # 3x-ui uses subURI as the public base; include /sub/ so generated links are correct
     # even on versions that append client token directly to subURI.
-    local sub_uri="https://${public_host}${port_suffix}${sub_path}"
+    local sub_uri="${sub_scheme}://${public_host}${sub_port_suffix}${sub_path}"
     upsert_setting() {
         local k="$1" v="$2"
         sqlite3 "$XUI_DB" "INSERT INTO settings (key,value) SELECT '$k','$v' WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='$k'); UPDATE settings SET value='$v' WHERE key='$k';"
@@ -437,7 +497,7 @@ configure_subscription() {
     upsert_setting "subDomain" "${public_host}"
     upsert_setting "subURI" "$sub_uri"
     upsert_setting "subJsonPath" "/json/"
-    upsert_setting "subJsonURI" "https://${public_host}${port_suffix}/json/"
+    upsert_setting "subJsonURI" "${sub_scheme}://${public_host}${sub_port_suffix}/json/"
     upsert_setting "subJsonEnable" "true"
     upsert_setting "subClashPath" "/owaq9r7z24srfudw/"
     upsert_setting "subEncrypt" "false"
@@ -496,6 +556,19 @@ server {
 server {
     listen 80;
     server_name ${server_names};
+    location = /sub { return 301 /sub/; }
+    location /sub/ {
+        proxy_pass http://127.0.0.1:${SUB_PORT}/sub/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+    location /json/ {
+        proxy_pass http://127.0.0.1:${SUB_PORT}/json/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+    }
     location / { return 301 https://\$host:${NGINX_PORT}\$request_uri; }
 }
 NGINXEOF
@@ -517,7 +590,16 @@ NGINXEOF
     fi
     local public_host="${domain:-$real_ip}"
     panel_url="${proto_scheme}://${public_host}${port_suffix}${panel_path}"
-    sub_url="${proto_scheme}://${public_host}${port_suffix}${SUB_PATH}"
+    local sub_scheme="https"
+    local sub_port_suffix="$port_suffix"
+    if [[ "${SSL_MODE:-selfsigned}" != "domain" ]]; then
+        sub_scheme="http"
+        sub_port_suffix=""
+    fi
+    local sub_path_display="${SUB_PATH:-/sub/}"
+    [[ "$sub_path_display" == */ ]] || sub_path_display="${sub_path_display}/"
+    [[ "$sub_path_display" == /* ]] || sub_path_display="/${sub_path_display}"
+    sub_url="${sub_scheme}://${public_host}${sub_port_suffix}${sub_path_display}"
     echo -e "${C}────────────────────────────────────────────${NC}"
     echo -e "  ${C}Логин:${NC}     ${USERNAME}"
     echo -e "  ${C}Пароль:${NC}    ${PASSWORD}"
