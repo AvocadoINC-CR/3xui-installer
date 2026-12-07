@@ -261,14 +261,18 @@ setup_ssl() {
             SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
             SSL_MODE="domain"
         else
+            local acme_email="admin@${domain}"
             systemctl stop nginx >/dev/null 2>&1 || true
             sleep 1
             if [[ ! -x "$HOME/.acme.sh/acme.sh" ]]; then
-                curl -sSfL https://get.acme.sh | sh -s email=admin@${domain} >/dev/null 2>&1 || true
+                curl -sSfL https://get.acme.sh | sh -s email="$acme_email" >/dev/null 2>&1 || true
             fi
             ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
+            # Reset stale LE account (e.g. forbidden example.com email) so registration uses a valid email
+            rm -rf "$HOME/.acme.sh/ca/acme-v02.api.letsencrypt.org" 2>/dev/null || true
+            ~/.acme.sh/acme.sh --register-account -m "$acme_email" --server letsencrypt >>"$LOG" 2>&1 || true
             ~/.acme.sh/acme.sh --issue -d "$domain" --standalone --server letsencrypt \
-                --httpport 80 --force >/dev/null 2>&1
+                --httpport 80 --force >>"$LOG" 2>&1
             if [[ $? -ne 0 ]]; then
                 warn "Let's Encrypt не выдал сертификат. Генерирую self-signed..."
                 openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
@@ -281,7 +285,7 @@ setup_ssl() {
             else
                 ~/.acme.sh/acme.sh --installcert -d "$domain" --ecc \
                     --key-file "$cdir/privkey.pem" --fullchain-file "$cdir/fullchain.pem" \
-                    --reloadcmd "systemctl reload nginx" >/dev/null 2>&1 || true
+                    --reloadcmd "systemctl reload nginx" >>"$LOG" 2>&1 || true
                 chmod 600 "$cdir/privkey.pem" 2>/dev/null; chmod 644 "$cdir/fullchain.pem" 2>/dev/null
                 SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
                 SSL_MODE="domain"
@@ -291,7 +295,6 @@ setup_ssl() {
         # No domain: try trusted cert for nip.io/sslip.io hostname first (works without owning a domain),
         # then LE IP cert (short-lived), then self-signed fallback.
         local le_ok=0
-        local auto_domain=""
         if [[ -n "$real_ip" ]]; then
             # Reuse existing sslip/nip cert if present
             for d in "${real_ip}.sslip.io" "${real_ip}.nip.io"; do
@@ -309,12 +312,16 @@ setup_ssl() {
             done
 
             if [[ "$le_ok" -ne 1 ]]; then
+                local acme_email="admin@${real_ip}.sslip.io"
                 systemctl stop nginx >/dev/null 2>&1 || true
                 sleep 1
                 if [[ ! -x "$HOME/.acme.sh/acme.sh" ]]; then
-                    curl -sSfL https://get.acme.sh | sh -s email=admin@example.com >/dev/null 2>&1 || true
+                    curl -sSfL https://get.acme.sh | sh -s email="$acme_email" >/dev/null 2>&1 || true
                 fi
                 ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
+                # Fix bad/forbidden account email from previous runs (e.g. example.com)
+                rm -rf "$HOME/.acme.sh/ca/acme-v02.api.letsencrypt.org" 2>/dev/null || true
+                ~/.acme.sh/acme.sh --register-account -m "$acme_email" --server letsencrypt >>"$LOG" 2>&1 || true
 
                 # Try sslip.io / nip.io (normal domain cert, trusted by Android clients)
                 for d in "${real_ip}.sslip.io" "${real_ip}.nip.io"; do
@@ -582,7 +589,7 @@ configure_subscription() {
     systemctl start x-ui >/dev/null 2>&1 || true
     sleep 2
     local count; count=$(sqlite3 "$XUI_DB" "SELECT COUNT(*) FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || echo 0)
-    info "Подписка настроена: ${C}${count}${NC} инбаундов (URL: ${sub_uri}${sub_path})"
+    info "Подписка настроена: ${C}${count}${NC} инбаундов (база: ${sub_uri})"
 }
 
 # ── 9. Финальная настройка и вывод ─────────────────────────────────────────
