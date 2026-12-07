@@ -133,9 +133,19 @@ install_base() {
 install_3xui() {
     stage "Установка 3x-ui"
     if [ ! -f /usr/local/x-ui/x-ui ]; then
-      bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh) <<'ANSWERS'
+        info "Запуск официального установщика 3x-ui (подробный вывод: $LOG)"
+        # Upstream installer is interactive and prints its own panel/SSL summary.
+        # We suppress it to avoid confusing output; our script applies final settings below.
+        bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh) >>"$LOG" 2>&1 <<'ANSWERS'
 y
 ANSWERS
+        if [ ! -f /usr/local/x-ui/x-ui ]; then
+            err "3x-ui не установлен. Проверьте лог: $LOG"
+            return 1
+        fi
+        info "3x-ui установлен, применяем собственные настройки..."
+    else
+        info "3x-ui уже установлен"
     fi
     systemctl stop x-ui >/dev/null 2>&1 || true
 }
@@ -406,6 +416,12 @@ configure_subscription() {
     sleep 1
     local sub_port="${SUB_PORT:-2097}"
     local sub_path="${SUB_PATH:-/sub/}"
+    local public_host="${domain:-$real_ip}"
+    local port_suffix=""
+    if [[ "${NGINX_PORT:-443}" != "443" ]]; then
+        port_suffix=":${NGINX_PORT}"
+    fi
+    local sub_uri="https://${public_host}${port_suffix}"
     upsert_setting() {
         local k="$1" v="$2"
         sqlite3 "$XUI_DB" "INSERT INTO settings (key,value) SELECT '$k','$v' WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='$k'); UPDATE settings SET value='$v' WHERE key='$k';"
@@ -414,15 +430,17 @@ configure_subscription() {
     upsert_setting "subPort" "$sub_port"
     upsert_setting "subPath" "$sub_path"
     upsert_setting "subListen" "127.0.0.1"
+    upsert_setting "subDomain" "${public_host}"
+    upsert_setting "subURI" "$sub_uri"
     upsert_setting "subJsonPath" "/json/"
     upsert_setting "subJsonEnable" "true"
     upsert_setting "subClashPath" "/owaq9r7z24srfudw/"
-    upsert_setting "subEncrypt" "true"
+    upsert_setting "subEncrypt" "false"
     upsert_setting "subShowInfo" "true"
     systemctl start x-ui >/dev/null 2>&1 || true
     sleep 2
     local count; count=$(sqlite3 "$XUI_DB" "SELECT COUNT(*) FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || echo 0)
-    info "Подписка настроена: ${C}${count}${NC} инбаундов"
+    info "Подписка настроена: ${C}${count}${NC} инбаундов (URL: ${sub_uri}${sub_path})"
 }
 
 # ── 9. Финальная настройка и вывод ─────────────────────────────────────────
