@@ -1,10 +1,10 @@
-# 🎀 3X-UI Universal Installer
+# 3X-UI Universal Installer
 
 **Автоматический установщик панели 3x-ui с полной настройкой 9 протоколов, Nginx reverse proxy, SSL-сертификатами и защитой.**
 
 <div align="center">
 
-# 🎀 3X-UI Universal Installer 🎀
+# 3X-UI Universal Installer
 
 </div>
 
