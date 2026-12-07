@@ -481,8 +481,7 @@ configure_protocols() {
     vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]}"
     vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}"
     add_inbound "${remark_prefix}VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
-    ss_pass=$(openssl rand -base64 16)
-    ss_settings="{\"method\":\"2022-blake3-aes-128-gcm\",\"password\":\"${ss_pass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"$(openssl rand -base64 16 | tr -d '=+' | head -c 24)\",\"subId\":\"\"}]}"
+    ss_settings="{\"method\":\"chacha20-ietf-poly1305\",\"password\":\"${spass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"${spass}\",\"method\":\"chacha20-ietf-poly1305\"}]}"
     ss_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/ss\",\"headers\":{}}}"
     add_inbound "${remark_prefix}Shadowsocks-WS" "2448" "shadowsocks" "127.0.0.1" "$ss_settings" "$ss_stream" "3xui-installer-ss"
     tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${tuuid}\",\"id\":\"\",\"password\":\"${tupass}\",\"email\":\"tuic@3xui\"}]}"
