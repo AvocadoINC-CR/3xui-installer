@@ -416,12 +416,16 @@ configure_subscription() {
     sleep 1
     local sub_port="${SUB_PORT:-2097}"
     local sub_path="${SUB_PATH:-/sub/}"
+    [[ "$sub_path" == */ ]] || sub_path="${sub_path}/"
+    [[ "$sub_path" == /* ]] || sub_path="/${sub_path}"
     local public_host="${domain:-$real_ip}"
     local port_suffix=""
     if [[ "${NGINX_PORT:-443}" != "443" ]]; then
         port_suffix=":${NGINX_PORT}"
     fi
-    local sub_uri="https://${public_host}${port_suffix}"
+    # 3x-ui uses subURI as the public base; include /sub/ so generated links are correct
+    # even on versions that append client token directly to subURI.
+    local sub_uri="https://${public_host}${port_suffix}${sub_path}"
     upsert_setting() {
         local k="$1" v="$2"
         sqlite3 "$XUI_DB" "INSERT INTO settings (key,value) SELECT '$k','$v' WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='$k'); UPDATE settings SET value='$v' WHERE key='$k';"
@@ -433,6 +437,7 @@ configure_subscription() {
     upsert_setting "subDomain" "${public_host}"
     upsert_setting "subURI" "$sub_uri"
     upsert_setting "subJsonPath" "/json/"
+    upsert_setting "subJsonURI" "https://${public_host}${port_suffix}/json/"
     upsert_setting "subJsonEnable" "true"
     upsert_setting "subClashPath" "/owaq9r7z24srfudw/"
     upsert_setting "subEncrypt" "false"
@@ -542,7 +547,20 @@ main() {
         [[ -f /etc/nginx/nginx.conf.orig ]] && cp -f /etc/nginx/nginx.conf.orig /etc/nginx/nginx.conf >/dev/null 2>&1 || true
         rm -f /etc/nginx/nginx.conf.orig >/dev/null 2>&1 || true
         systemctl reload nginx >/dev/null 2>&1 || true
-        rm -rf "${CERT_DIR}" >/dev/null 2>&1 || true
+        # Try to detect ports from DB before deleting it (best effort)
+        if command -v sqlite3 >/dev/null 2>&1 && [[ -f "$XUI_DB" ]]; then
+            local db_panel_port db_sub_port
+            db_panel_port=$(sqlite3 "$XUI_DB" "SELECT value FROM settings WHERE key='webPort' LIMIT 1;" 2>/dev/null || true)
+            db_sub_port=$(sqlite3 "$XUI_DB" "SELECT value FROM settings WHERE key='subPort' LIMIT 1;" 2>/dev/null || true)
+            [[ "$db_panel_port" =~ ^[0-9]+$ ]] && PANEL_PORT="$db_panel_port"
+            [[ "$db_sub_port" =~ ^[0-9]+$ ]] && SUB_PORT="$db_sub_port"
+        fi
+        # Remove certs created by installer (self-signed/LE copies + acme.sh state)
+        rm -rf "${CERT_DIR}" /root/cert >/dev/null 2>&1 || true
+        if command -v crontab >/dev/null 2>&1; then
+            crontab -l 2>/dev/null | grep -v '/.acme.sh/' | grep -v 'acme.sh --cron' | crontab - 2>/dev/null || true
+        fi
+        rm -rf /root/.acme.sh >/dev/null 2>&1 || true
         rm -rf /var/www/3xui-mask /var/www/mask-* /var/www/neighbor-mask >/dev/null 2>&1 || true
         rm -rf "/usr/local/x-ui" >/dev/null 2>&1 || true
         rm -rf "/etc/x-ui" >/dev/null 2>&1 || true
@@ -553,8 +571,11 @@ main() {
         ufw delete allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
         ufw delete allow "${HY2_PORT}/udp" >/dev/null 2>&1 || true
         ufw delete allow "${TUIC_PORT}/udp" >/dev/null 2>&1 || true
+        # Also remove common ports used by this installer
+        ufw delete allow 80/tcp >/dev/null 2>&1 || true
+        ufw delete allow 443/tcp >/dev/null 2>&1 || true
         rm -f /tmp/3xui_* /var/log/3xui-installer.log >/dev/null 2>&1 || true
-        rm -f "$INSTALLER_PATH" "${INSTALLER_PATH}.sh" /usr/local/bin/3xui-installer >/dev/null 2>&1 || true
+        rm -f "$INSTALLER_PATH" "${INSTALLER_PATH}.sh" /usr/local/bin/3xui-installer /usr/local/bin/3xui-installer.sh >/dev/null 2>&1 || true
         echo "3x-ui полностью удалён."
         exit 0
     fi
