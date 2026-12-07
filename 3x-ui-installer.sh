@@ -584,7 +584,7 @@ main() {
     info "IP сервера: $(get_ip)"
     real_ip=$(get_ip)
     install_base
-    install_3xui
+    install_3xui || exit 1
     setup_panel
     configure_nginx
     setup_ssl
