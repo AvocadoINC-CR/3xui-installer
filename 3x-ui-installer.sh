@@ -288,13 +288,50 @@ setup_ssl() {
             fi
         fi
     else
-        openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-            -days 3650 -keyout "$cdir/privkey.pem" -out "$cdir/fullchain.pem" \
-            -subj "/CN=${host}" -addext "subjectAltName=IP:${host}" 2>/dev/null
-        chmod 600 "$cdir/privkey.pem" 2>/dev/null; chmod 644 "$cdir/fullchain.pem" 2>/dev/null
-        SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
-        SSL_MODE="selfsigned"
-        info "Self-signed SSL сертификат создан для ${host}"
+        # No domain: try Let's Encrypt for IP (short-lived profile) first, fallback to self-signed.
+        local le_ok=0
+        if [[ -n "$real_ip" ]]; then
+            if [[ -s "/root/.acme.sh/${real_ip}_ecc/fullchain.cer" && -s "/root/.acme.sh/${real_ip}_ecc/${real_ip}.key" ]]; then
+                info "Найден существующий LE IP-сертификат, переиспользуем..."
+                cp -f "/root/.acme.sh/${real_ip}_ecc/fullchain.cer" "$cdir/fullchain.pem"
+                cp -f "/root/.acme.sh/${real_ip}_ecc/${real_ip}.key" "$cdir/privkey.pem"
+                SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
+                SSL_MODE="ip"
+                le_ok=1
+            else
+                systemctl stop nginx >/dev/null 2>&1 || true
+                sleep 1
+                if [[ ! -x "$HOME/.acme.sh/acme.sh" ]]; then
+                    curl -sSfL https://get.acme.sh | sh -s email=admin@example.com >/dev/null 2>&1 || true
+                fi
+                ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
+                info "Пробуем получить Let's Encrypt сертификат для IP (${real_ip})..."
+                ~/.acme.sh/acme.sh --issue -d "$real_ip" --standalone --server letsencrypt \
+                    --certificate-profile shortlived --days 6 --httpport 80 --force >>"$LOG" 2>&1
+                if [[ $? -eq 0 && -s "/root/.acme.sh/${real_ip}_ecc/fullchain.cer" ]]; then
+                    ~/.acme.sh/acme.sh --installcert -d "$real_ip" --ecc \
+                        --key-file "$cdir/privkey.pem" --fullchain-file "$cdir/fullchain.pem" \
+                        --reloadcmd "systemctl reload nginx" >>"$LOG" 2>&1 || true
+                    if [[ -s "$cdir/fullchain.pem" && -s "$cdir/privkey.pem" ]]; then
+                        SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
+                        SSL_MODE="ip"
+                        le_ok=1
+                        info "LE IP-сертификат установлен (short-lived, автообновление через acme.sh)."
+                    fi
+                fi
+            fi
+        fi
+
+        if [[ "$le_ok" -ne 1 ]]; then
+            warn "Не удалось получить доверенный сертификат для IP. Генерирую self-signed..."
+            openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+                -days 3650 -keyout "$cdir/privkey.pem" -out "$cdir/fullchain.pem" \
+                -subj "/CN=${host}" -addext "subjectAltName=IP:${host}" 2>/dev/null
+            chmod 600 "$cdir/privkey.pem" 2>/dev/null; chmod 644 "$cdir/fullchain.pem" 2>/dev/null
+            SSL_CERT="$cdir/fullchain.pem"; SSL_KEY="$cdir/privkey.pem"
+            SSL_MODE="selfsigned"
+            warn "Self-signed SSL: браузер/клиенты могут требовать доверие сертификату."
+        fi
     fi
 
     chmod 644 "$SSL_CERT" 2>/dev/null || true; chmod 600 "$SSL_KEY" 2>/dev/null || true
@@ -475,16 +512,12 @@ configure_subscription() {
     local public_host="${domain:-$real_ip}"
     local sub_scheme="https"
     local sub_port_suffix=""
-    if [[ "${SSL_MODE:-selfsigned}" != "domain" ]]; then
-        # For IP/self-signed installs, use plain HTTP for subscription to avoid client TLS trust errors.
-        sub_scheme="http"
-    else
-        if [[ "${NGINX_PORT:-443}" != "443" ]]; then
-            sub_port_suffix=":${NGINX_PORT}"
-        fi
+    if [[ "${NGINX_PORT:-443}" != "443" ]]; then
+        sub_port_suffix=":${NGINX_PORT}"
     fi
     # 3x-ui uses subURI as the public base; include /sub/ so generated links are correct
     # even on versions that append client token directly to subURI.
+    # Use HTTPS (not HTTP): Android clients like Incy block cleartext HTTP by default.
     local sub_uri="${sub_scheme}://${public_host}${sub_port_suffix}${sub_path}"
     upsert_setting() {
         local k="$1" v="$2"
@@ -592,10 +625,6 @@ NGINXEOF
     panel_url="${proto_scheme}://${public_host}${port_suffix}${panel_path}"
     local sub_scheme="https"
     local sub_port_suffix="$port_suffix"
-    if [[ "${SSL_MODE:-selfsigned}" != "domain" ]]; then
-        sub_scheme="http"
-        sub_port_suffix=""
-    fi
     local sub_path_display="${SUB_PATH:-/sub/}"
     [[ "$sub_path_display" == */ ]] || sub_path_display="${sub_path_display}/"
     [[ "$sub_path_display" == /* ]] || sub_path_display="/${sub_path_display}"
