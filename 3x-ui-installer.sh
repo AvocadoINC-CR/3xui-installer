@@ -121,6 +121,24 @@ get_ip() {
     echo "$ip"
 }
 
+# Reality SNI candidates (TLS 1.3 + HTTP/2), similar to 3X-UI_KIT approach.
+sni_ok() {
+    local host="$1"
+    echo | timeout 8 openssl s_client -connect "$host:443" -servername "$host" -tls1_3 -alpn h2 2>/dev/null | grep -q "ALPN protocol: h2"
+}
+
+pick_reality_sni() {
+    local candidates=(dl.google.com www.amazon.com www.samsung.com www.yahoo.com)
+    local d
+    for d in "${candidates[@]}"; do
+        if sni_ok "$d"; then
+            echo "$d"
+            return 0
+        fi
+    done
+    echo "www.google.com"
+}
+
 get_country_code() {
     local ip="${1:-}" code=""
     if [[ -n "$ip" ]]; then
@@ -397,7 +415,43 @@ configure_nginx() {
     ufw allow 80/tcp >/dev/null 2>&1 || true
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
     mkdir -p /etc/nginx/sites-enabled /var/www/3xui-mask
-    echo -e '<!doctype html><html><head><meta charset="utf-8"><title>Welcome</title></head><body><h1>It works</h1></body></html>' > /var/www/3xui-mask/index.html
+    cat > /var/www/3xui-mask/index.html <<'HTMLEOF'
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Welcome</title>
+  <style>
+    :root{--bg:#f6f7f8;--fg:#1f2937;--muted:#6b7280;--card:#ffffff;--line:#e5e7eb;--accent:#2f6f62}
+    *{box-sizing:border-box} body{margin:0;font-family:Georgia,"Times New Roman",serif;background:linear-gradient(180deg,#fafafa,#f1f5f3);color:var(--fg)}
+    .wrap{max-width:860px;margin:0 auto;padding:56px 20px} .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:40px 28px;box-shadow:0 10px 30px rgba(0,0,0,.04)}
+    .eyebrow{letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-size:12px;margin:0 0 14px}
+    h1{margin:0 0 14px;font-size:42px;line-height:1.1;font-weight:600} p{margin:0 0 14px;color:var(--muted);font-size:18px;line-height:1.7}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin-top:28px}
+    .item{padding:16px;border:1px solid var(--line);border-radius:10px;background:#fcfdfd}
+    .item strong{display:block;margin-bottom:6px;color:var(--fg);font-size:15px}
+    .item span{color:var(--muted);font-size:14px;line-height:1.5}
+    footer{margin-top:26px;color:#8a8f98;font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <p class="eyebrow">Personal page</p>
+      <h1>Notes, projects, and small things.</h1>
+      <p>This site is being updated. A few pages and links will appear here soon.</p>
+      <div class="grid">
+        <div class="item"><strong>About</strong><span>Short profile and contact details.</span></div>
+        <div class="item"><strong>Projects</strong><span>Selected work and ongoing experiments.</span></div>
+        <div class="item"><strong>Archive</strong><span>Older notes and useful references.</span></div>
+      </div>
+      <footer>Updated regularly.</footer>
+    </div>
+  </div>
+</body>
+</html>
+HTMLEOF
 }
 
 # ── 6. Создание inbounds через SQLite ───────────────────────────────────────
@@ -424,6 +478,9 @@ configure_protocols() {
     fi
     REALITY_PORT=$(shuf -i 10000-60000 -n 1)
     local pub_host="${domain:-$real_ip}"
+    local reality_sni
+    reality_sni=$(pick_reality_sni)
+    info "REALITY SNI: ${reality_sni}"
     local vuuid; vuuid=$(gen_uuid)
     local huuid; huuid=$(gen_uuid)
     local tuuid; tuuid=$(gen_uuid)
@@ -463,7 +520,7 @@ configure_protocols() {
     local s_cert="${SSL_CERT:-}" s_key="${SSL_KEY:-}"
     local reality_settings reality_stream hy2_settings hy2_stream xhttp_settings xhttp_stream vlessws_settings vlessws_stream trojan_settings trojan_stream vmess_settings vmess_stream ss_settings ss_stream tuic_settings mt_settings mt_stream
     reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"reality@3xui\"}],\"decryption\":\"none\",\"fallbacks\":[]}"
-    reality_stream="{\"network\":\"tcp\",\"security\":\"reality\",\"realitySettings\":{\"show\":false,\"xver\":0,\"dest\":\"www.google.com:443\",\"serverNames\":[\"www.google.com\",\"google.com\"],\"privateKey\":\"${rprivate}\",\"publicKey\":\"${rpub}\",\"settings\":{\"publicKey\":\"${rpub}\",\"fingerprint\":\"chrome\",\"serverName\":\"www.google.com\",\"spiderX\":\"/\"},\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false,\"header\":{\"type\":\"none\"}}}"
+    reality_stream="{\"network\":\"tcp\",\"security\":\"reality\",\"realitySettings\":{\"show\":false,\"xver\":0,\"dest\":\"${reality_sni}:443\",\"target\":\"${reality_sni}:443\",\"serverNames\":[\"${reality_sni}\"],\"privateKey\":\"${rprivate}\",\"publicKey\":\"${rpub}\",\"settings\":{\"publicKey\":\"${rpub}\",\"fingerprint\":\"chrome\",\"serverName\":\"\",\"spiderX\":\"/\"},\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false,\"header\":{\"type\":\"none\"}}}"
     add_inbound "${remark_prefix}REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "3xui-installer-reality"
     hy2_settings="{\"version\":2,\"clients\":[{\"email\":\"hy2@3xui\",\"auth\":\"${huuid}\",\"subId\":\"\"}]}"
     hy2_stream="{\"network\":\"hysteria\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"${pub_host}\",\"minVersion\":\"1.2\",\"maxVersion\":\"1.3\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"hysteriaSettings\":{\"version\":2}}"
@@ -481,9 +538,12 @@ configure_protocols() {
     vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]}"
     vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}"
     add_inbound "${remark_prefix}VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
+    local ss_port; ss_port=$(shuf -i 10000-60000 -n 1)
     ss_settings="{\"method\":\"chacha20-ietf-poly1305\",\"password\":\"${spass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"${spass}\",\"method\":\"chacha20-ietf-poly1305\"}]}"
-    ss_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/ss\",\"headers\":{}}}"
-    add_inbound "${remark_prefix}Shadowsocks-WS" "2448" "shadowsocks" "127.0.0.1" "$ss_settings" "$ss_stream" "3xui-installer-ss"
+    ss_stream="{\"network\":\"tcp\",\"security\":\"none\"}"
+    add_inbound "${remark_prefix}Shadowsocks" "$ss_port" "shadowsocks" "" "$ss_settings" "$ss_stream" "3xui-installer-ss"
+    ufw allow "${ss_port}/tcp" >/dev/null 2>&1 || true
+    ufw allow "${ss_port}/udp" >/dev/null 2>&1 || true
     tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${tuuid}\",\"id\":\"\",\"password\":\"${tupass}\",\"email\":\"tuic@3xui\"}]}"
     add_inbound "${remark_prefix}TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "3xui-installer-tuic"
     mtsecret="ee$(openssl rand -hex 16)"
@@ -634,7 +694,6 @@ server {
     location /vless { proxy_pass http://127.0.0.1:2445; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
     location /trojan { grpc_pass grpc://127.0.0.1:2446; grpc_set_header Host \$host; }
     location /vmess { proxy_pass http://127.0.0.1:2447; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
-    location /ss { proxy_pass http://127.0.0.1:2448; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
     location /mtproto { proxy_pass http://127.0.0.1:2449; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
     location / { root /var/www/3xui-mask; index index.html; }
 }
