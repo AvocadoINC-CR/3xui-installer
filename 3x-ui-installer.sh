@@ -139,6 +139,38 @@ pick_reality_sni() {
     echo "www.google.com"
 }
 
+port_is_busy() {
+    local p="$1"
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "(^|\\]|:)${p}$" && return 0
+        ss -lunH 2>/dev/null | awk '{print $4}' | grep -Eq "(^|\\]|:)${p}$" && return 0
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -lntu 2>/dev/null | awk '{print $4}' | grep -Eq "(^|\\]|:)${p}$" && return 0
+    fi
+    return 1
+}
+
+pick_free_port() {
+    local avoid_csv="${1:-}" p tries=0
+    while [ "$tries" -lt 250 ]; do
+        p=$(shuf -i 10000-60000 -n 1)
+        tries=$((tries+1))
+        case ",${avoid_csv}," in *,"${p}",*) continue ;; esac
+        if ! port_is_busy "$p"; then
+            echo "$p"
+            return 0
+        fi
+    done
+    for p in $(seq 20000 60000); do
+        case ",${avoid_csv}," in *,"${p}",*) continue ;; esac
+        if ! port_is_busy "$p"; then
+            echo "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
 get_country_code() {
     local ip="${1:-}" code=""
     if [[ -n "$ip" ]]; then
@@ -415,43 +447,7 @@ configure_nginx() {
     ufw allow 80/tcp >/dev/null 2>&1 || true
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
     mkdir -p /etc/nginx/sites-enabled /var/www/3xui-mask
-    cat > /var/www/3xui-mask/index.html <<'HTMLEOF'
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Welcome</title>
-  <style>
-    :root{--bg:#f6f7f8;--fg:#1f2937;--muted:#6b7280;--card:#ffffff;--line:#e5e7eb;--accent:#2f6f62}
-    *{box-sizing:border-box} body{margin:0;font-family:Georgia,"Times New Roman",serif;background:linear-gradient(180deg,#fafafa,#f1f5f3);color:var(--fg)}
-    .wrap{max-width:860px;margin:0 auto;padding:56px 20px} .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:40px 28px;box-shadow:0 10px 30px rgba(0,0,0,.04)}
-    .eyebrow{letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-size:12px;margin:0 0 14px}
-    h1{margin:0 0 14px;font-size:42px;line-height:1.1;font-weight:600} p{margin:0 0 14px;color:var(--muted);font-size:18px;line-height:1.7}
-    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin-top:28px}
-    .item{padding:16px;border:1px solid var(--line);border-radius:10px;background:#fcfdfd}
-    .item strong{display:block;margin-bottom:6px;color:var(--fg);font-size:15px}
-    .item span{color:var(--muted);font-size:14px;line-height:1.5}
-    footer{margin-top:26px;color:#8a8f98;font-size:13px}
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="card">
-      <p class="eyebrow">Personal page</p>
-      <h1>Notes, projects, and small things.</h1>
-      <p>This site is being updated. A few pages and links will appear here soon.</p>
-      <div class="grid">
-        <div class="item"><strong>About</strong><span>Short profile and contact details.</span></div>
-        <div class="item"><strong>Projects</strong><span>Selected work and ongoing experiments.</span></div>
-        <div class="item"><strong>Archive</strong><span>Older notes and useful references.</span></div>
-      </div>
-      <footer>Updated regularly.</footer>
-    </div>
-  </div>
-</body>
-</html>
-HTMLEOF
+    generate_mask_site /var/www/3xui-mask/index.html
 }
 
 # ── 6. Создание inbounds через SQLite ───────────────────────────────────────
@@ -476,11 +472,30 @@ configure_protocols() {
     elif [[ -n "$country_code" ]]; then
         remark_prefix="[${country_code}] "
     fi
-    REALITY_PORT=$(shuf -i 10000-60000 -n 1)
     local pub_host="${domain:-$real_ip}"
     local reality_sni
     reality_sni=$(pick_reality_sni)
     info "REALITY SNI: ${reality_sni}"
+
+    # Pick ports safely (avoid collisions with panel/nginx/sub and already-used ports)
+    local reserved_ports="80,443,${PANEL_PORT:-2096},${SUB_PORT:-2097},${NGINX_PORT:-443},2444,2445,2446,2447,2448,2449"
+    REALITY_PORT=$(pick_free_port "${reserved_ports},${HY2_PORT:-2443},${TUIC_PORT:-4430}") || REALITY_PORT=$(shuf -i 10000-60000 -n 1)
+    reserved_ports="${reserved_ports},${REALITY_PORT}"
+
+    # Keep HY2/TUIC defaults when free; otherwise pick alternatives
+    if port_is_busy "${HY2_PORT:-2443}" || [[ ",${reserved_ports}," == *",${HY2_PORT:-2443},"* ]]; then
+        HY2_PORT=$(pick_free_port "${reserved_ports},${TUIC_PORT:-4430}") || HY2_PORT="2443"
+    fi
+    reserved_ports="${reserved_ports},${HY2_PORT}"
+
+    if port_is_busy "${TUIC_PORT:-4430}" || [[ ",${reserved_ports}," == *",${TUIC_PORT:-4430},"* ]]; then
+        TUIC_PORT=$(pick_free_port "${reserved_ports}") || TUIC_PORT="4430"
+    fi
+    reserved_ports="${reserved_ports},${TUIC_PORT}"
+
+    local ss_port
+    ss_port=$(pick_free_port "${reserved_ports}") || ss_port=$(shuf -i 10000-60000 -n 1)
+
     local vuuid; vuuid=$(gen_uuid)
     local huuid; huuid=$(gen_uuid)
     local tuuid; tuuid=$(gen_uuid)
@@ -538,7 +553,6 @@ configure_protocols() {
     vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]}"
     vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}"
     add_inbound "${remark_prefix}VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
-    local ss_port; ss_port=$(shuf -i 10000-60000 -n 1)
     ss_settings="{\"method\":\"chacha20-ietf-poly1305\",\"password\":\"${spass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"${spass}\",\"method\":\"chacha20-ietf-poly1305\"}]}"
     ss_stream="{\"network\":\"tcp\",\"security\":\"none\"}"
     add_inbound "${remark_prefix}Shadowsocks" "$ss_port" "shadowsocks" "" "$ss_settings" "$ss_stream" "3xui-installer-ss"
