@@ -451,7 +451,7 @@ setup_ssl() {
 }
 
 # ── 5. Nginx reverse proxy ──────────────────────────────────────────────────
-# ── Генератор маскирующей страницы (случайный «нормальный» сайт) ────────────
+# ── Многостраничный маскирующий сайт (случайный «живой» сайт) ──────────────
 mask_rnd() { shuf -i "$1-$2" -n 1 2>/dev/null || printf '%s' "$1"; }
 mask_pick() {
     [[ $# -gt 0 ]] || return 0
@@ -461,18 +461,65 @@ mask_pick() {
     printf '%s' "$1"
 }
 
-# Собирает случайную статическую страницу-заглушку: тема, название, тексты,
-# вёрстка, палитра и шрифт подбираются при каждом вызове. Без внешних шрифтов,
-# скриптов и ссылок — только локальный HTML. Аргумент $1 — путь для записи
-# (без аргумента печатает HTML в stdout).
+# Рендер одной страницы сайта. Читает локальные переменные generate_mask_site
+# (MS_*), видимые благодаря динамической области видимости bash.
+mask_render_page() {
+    local dir="$1" file="$2" active="$3" title_extra="$4" body="$5"
+    local title="$MS_NAME" nav="" key label href cls
+    [[ -n "$title_extra" ]] && title="${MS_NAME} — ${title_extra}"
+    for key in home about sect blog contact; do
+        case "$key" in
+            home)    label="Home";     href="index.html" ;;
+            about)   label="About";    href="about.html" ;;
+            sect)    label="$MS_SECT"; href="services.html" ;;
+            blog)    label="$MS_BLOG"; href="blog.html" ;;
+            contact) label="Contact";  href="contact.html" ;;
+        esac
+        cls=""
+        [[ "$key" == "$active" ]] && cls=" class=\"active\""
+        nav+="<a href=\"${href}\"${cls}>${label}</a>"
+    done
+    cat > "${dir}/${file}" <<PAGEEOF
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title}</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site"><div class="wrap"><b>${MS_NAME}</b><nav>${nav}</nav></div></header>
+${body}
+<footer class="site"><div class="wrap">${MS_ADDR} &middot; ${MS_COPY}</div></footer>
+</body>
+</html>
+PAGEEOF
+    chmod 644 "${dir}/${file}" 2>/dev/null || true
+}
+
+# Собирает случайный многостраничный статический сайт-заглушку: 8 страниц
+# (главная, о нас, услуги, блог + 3 статьи, контакты), общий CSS, favicon и
+# robots.txt. Тема, названия, тексты, палитра и шрифт подбираются при каждом
+# вызове. Без внешних ресурсов — только локальный HTML/CSS.
+# Аргумент $1 — каталог сайта (по умолчанию /var/www/3xui-mask); путь к
+# index.html тоже принимается (совместимость со старым вызовом).
 generate_mask_site() {
-    local out="${1:-}"
-    local year kind sfx tags items foot name tag font rad bg fg ac mu cd addr copy h k j t mo yy
-    local -a ti tx opts idx mon
+    local dir="${1:-/var/www/3xui-mask}"
+    [[ "$dir" == *.html ]] && dir=$(dirname "$dir")
+    mkdir -p "$dir" 2>/dev/null || { warn "Не удалось создать каталог сайта: $dir"; return 1; }
+
+    local year kind sfx tags items foot name tag font rad bg fg ac mu cd addr copy
+    local sect blog_label found_year phone email slug hours intro outro
+    local k j t mo yy n body
+    local -a ti tx all_t all_x opts idx pdate pidx mon
+    local -a about_pool intro_pool outro_pool
+    local MS_NAME MS_SECT MS_BLOG MS_ADDR MS_COPY
     year=$(date +%Y 2>/dev/null || echo "2026")
 
     # тип (b – название места, p – имя человека)|слова для названия|подзаголовки|
-    # пункты «заголовок~текст» (через ^)|подпись вместо адреса (опционально).
+    # пункты «заголовок~текст» (через ^)|подпись (опционально).
     # В текстах нельзя символы | ^ ~ & < > и двойные кавычки.
     IFS='|' read -r kind sfx tags items foot <<<"$(mask_pick \
 "b|Coffee^Cafe^Coffee House^Coffee Roasters|Small-batch coffee and slow mornings.^Freshly roasted beans, pastries and a quiet corner.^Good coffee, made without hurry.|Our beans~Single-origin lots roasted every week.^Breakfast~Toast, granola and pastries from the oven.^Brew bar~Filter, espresso and one seasonal drink.^Take home~Whole beans in 250 g bags.^Hours~Weekdays 8 to 6, weekends 9 to 4." \
@@ -503,18 +550,44 @@ generate_mask_site() {
     name+=" $(mask_pick "${opts[@]}")"
     IFS='^' read -ra opts <<<"${tags:-}"
     tag=$(mask_pick "${opts[@]}")
-    # Три пункта из пяти в случайном порядке
+
+    # Подписи разделов меню зависят от типа темы
+    if [[ "${kind:-}" == "p" ]]; then
+        sect=$(mask_pick "Selected work" "Recent projects" "Portfolio")
+        blog_label=$(mask_pick "Journal" "Notes" "Blog")
+    else
+        sect=$(mask_pick "What we offer" "Our services" "What we do")
+        blog_label=$(mask_pick "News" "Journal" "From the blog")
+    fi
+
+    # Все пункты контента (обычно 5) + три случайных для карточек и статей
     IFS='^' read -ra opts <<<"${items:-}"
-    idx=(0 1 2 3 4)
-    for k in 0 1 2; do
-        j=$(mask_rnd "$k" 4)
+    n=${#opts[@]}
+    ((n >= 3)) || { warn "generate_mask_site: недостаточно пунктов контента"; return 1; }
+    all_t=(); all_x=()
+    for ((k = 0; k < n; k++)); do
+        all_t+=("${opts[k]%%~*}")
+        all_x+=("${opts[k]#*~}")
+    done
+    idx=()
+    for ((k = 0; k < n; k++)); do idx+=("$k"); done
+    for ((k = 0; k < n; k++)); do
+        j=$(mask_rnd "$k" $((n - 1)))
         t=${idx[k]}; idx[k]=${idx[j]}; idx[j]=$t
     done
-    ti=(); tx=()
-    for k in 0 1 2; do
-        ti+=("${opts[${idx[k]}]%%~*}")
-        tx+=("${opts[${idx[k]}]#*~}")
+    ti=(); tx=(); pdate=()
+    mon=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+    # Даты статей — только в прошлом: начинаем с прошлого месяца
+    mo=$((10#$(date +%m 2>/dev/null || echo 1) - 2)); yy=$year
+    ((mo >= 0)) || { mo=$((mo + 12)); yy=$((yy - 1)); }
+    for ((k = 0; k < 3; k++)); do
+        ti+=("${all_t[${idx[k]}]}")
+        tx+=("${all_x[${idx[k]}]}")
+        pdate+=("${mon[mo]} $(mask_rnd 1 28), $yy")
+        mo=$((mo - $(mask_rnd 1 3)))
+        ((mo >= 0)) || { mo=$((mo + 12)); yy=$((yy - 1)); }
     done
+
     read -r bg fg ac mu cd <<<"$(mask_pick "#f6f7f9 #1f2328 #0969da #57606a #ffffff" "#fdfaf4 #3b2f24 #8a5a2b #7a6a5a #fffdf8" \
         "#111111 #eeeeee #d4a373 #a0a0a0 #1c1c1c" "#f4f1ea #2b2b2b #2f6f4f #6b6b6b #ffffff" "#fbfbfd #1d1d1f #c2410c #6e6e73 #ffffff" \
         "#eef3f8 #102a43 #1f6feb #52606d #ffffff" "#fff8f3 #3d2c2e #b5485d #8c7376 #ffffff" "#f7f7f2 #222222 #6a4c93 #666666 #ffffff" \
@@ -522,46 +595,192 @@ generate_mask_site() {
     font=$(mask_pick "-apple-system,Segoe UI,Roboto,sans-serif" "Georgia,serif" "Helvetica,Arial,sans-serif" \
         "ui-monospace,Menlo,Consolas,monospace" "Palatino,Book Antiqua,serif" "Verdana,Geneva,sans-serif")
     rad=$(mask_pick 0 4px 6px 10px 16px)
-    addr=${foot:-$(mask_rnd 2 180) $(mask_pick Mill\ Lane Station\ Road Church\ Street Bridge\ Street Park\ Avenue Market\ Square \
-        Garden\ Row Orchard\ Way River\ Walk Hill\ Road Elm\ Street Harbour\ Road Chapel\ Lane Meadow\ Close)}
+    addr=$(mask_rnd 2 180)" "$(mask_pick "Mill Lane" "Station Road" "Church Street" "Bridge Street" "Park Avenue" "Market Square" \
+        "Garden Row" "Orchard Way" "River Walk" "Hill Road" "Elm Street" "Harbour Road" "Chapel Lane" "Meadow Close")
     copy="&copy; $year $name"
 
-    h="<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$name</title><style>body{margin:0;font-family:$font;background:$bg;color:$fg}"
-    case $(mask_rnd 1 5) in
-        1) h+="body{min-height:100vh;display:grid;place-items:center;text-align:center}main{max-width:560px;padding:32px 20px}h1{font-size:38px;margin:0 0 10px}p{color:$mu;font-size:18px;line-height:1.5}.b{display:inline-block;margin-top:14px;padding:10px 22px;border-radius:$rad;background:$ac;color:$cd}small{display:block;margin-top:44px;color:$mu;font-size:13px}</style></head><body><main><h1>$name</h1><p>$tag</p><p>${tx[0]}</p><span class=\"b\">${ti[1]}</span><small>$addr &middot; $copy</small></main>" ;;
-        2) h+="header{background:$ac;color:$cd;padding:44px 20px;text-align:center}h1{margin:0 0 6px;font-size:28px}header p{margin:0;opacity:.85}main{max-width:820px;margin:32px auto;padding:0 20px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}.c{background:$cd;border:1px solid ${mu}33;border-radius:$rad;padding:18px}.c b{display:block;margin-bottom:6px}.c span{color:$mu;font-size:14px;line-height:1.5}footer{text-align:center;color:$mu;font-size:13px;padding:28px}</style></head><body><header><h1>$name</h1><p>$tag</p></header><main>"
-           for k in 0 1 2; do h+="<div class=\"c\"><b>${ti[k]}</b><span>${tx[k]}</span></div>"; done
-           h+="</main><footer>$addr &middot; $copy</footer>" ;;
-        3) h+="body{display:flex;min-height:100vh;line-height:1.6}nav{width:220px;background:$cd;border-right:1px solid ${mu}33;padding:28px 20px;box-sizing:border-box}nav b{display:block;margin-bottom:18px;color:$ac}nav p{margin:8px 0;color:$mu}main{flex:1;max-width:720px;padding:36px 32px}h1{font-size:26px;margin-top:0}h2{font-size:18px;margin:28px 0 6px}small{display:block;margin-top:40px;color:$mu}@media(max-width:640px){nav{display:none}}</style></head><body><nav><b>$name</b>"
-           for k in 0 1 2; do h+="<p>${ti[k]}</p>"; done
-           h+="</nav><main><h1>$tag</h1>"
-           for k in 0 1 2; do h+="<h2>${ti[k]}</h2><p>${tx[k]}</p>"; done
-           h+="<small>$copy</small></main>" ;;
-        4) h+="body{line-height:1.6}main{max-width:640px;margin:0 auto;padding:48px 20px}h1{font-size:24px;margin:0}header p{color:$mu;margin:4px 0 32px}article{padding:16px 0;border-top:1px solid ${mu}33}article h2{font-size:17px;margin:0;color:$ac}time{font-size:13px;color:$mu}article p{margin:6px 0 0}footer{margin-top:32px;font-size:13px;color:$mu}</style></head><body><main><header><h1>$name</h1><p>$tag</p></header>"
-           mon=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
-           mo=$((10#$(date +%m 2>/dev/null || echo 1) - 1)); yy=$year
-           for k in 0 1 2; do
-               h+="<article><time>${mon[mo]} $(mask_rnd 1 28), $yy</time><h2>${ti[k]}</h2><p>${tx[k]}</p></article>"
-               mo=$((mo - $(mask_rnd 1 3)))
-               ((mo >= 0)) || { mo=$((mo + 12)); yy=$((yy - 1)); }
-           done
-           h+="<footer>$addr &middot; $copy</footer></main>" ;;
-        *) h+=".t{background:$fg;color:$bg;padding:56px 20px}.t div,main{max-width:760px;margin:0 auto}h1{font-size:34px;margin:0 0 8px}.t p{margin:0;color:$ac}main{padding:28px 20px 48px}.r{display:flex;gap:24px;padding:18px 0;border-bottom:1px solid ${mu}33}.r b{flex:0 0 180px;color:$ac}.r span{color:$mu}footer{padding-top:24px;font-size:13px;color:$mu}@media(max-width:600px){.r{display:block}}</style></head><body><div class=\"t\"><div><h1>$name</h1><p>$tag</p></div></div><main>"
-           for k in 0 1 2; do h+="<div class=\"r\"><b>${ti[k]}</b><span>${tx[k]}</span></div>"; done
-           h+="<footer>$addr &middot; $copy</footer></main>" ;;
-    esac
-    h+=$'</body></html>\n'
+    # Реквизиты «живого» сайта
+    found_year=$(mask_rnd 2005 2019)
+    phone="+1 (555) 0$(mask_rnd 10 99)-$(mask_rnd 1000 9999)"
+    hours=$(mask_pick "Mon-Fri 9:00-18:00, Sat 10:00-14:00" "Tue-Sat 10:00-17:00, closed Sunday and Monday" \
+        "Daily 8:00-20:00" "Mon-Sat 7:00-15:00, Sunday closed")
+    slug=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//')
+    email="hello@${slug:-site}.example"
 
-    if [[ -n "$out" ]]; then
-        if ! printf '%s' "$h" > "$out" 2>/dev/null; then
-            warn "Не удалось записать маскирующую страницу: $out"
-            return 1
-        fi
-        chmod 644 "$out" 2>/dev/null || true
-        info "Маскирующая страница сгенерирована: $out"
-    else
-        printf '%s' "$h"
-    fi
+    # Динамически видимые mask_render_page переменные
+    MS_NAME="$name"
+    MS_SECT="$sect"
+    MS_BLOG="$blog_label"
+    MS_ADDR="$addr"
+    MS_COPY="$copy"
+
+    # ── Общие файлы сайта ───────────────────────────────────────────────
+    cat > "${dir}/style.css" <<CSSEOF
+:root{--bg:$bg;--fg:$fg;--ac:$ac;--mu:$mu;--cd:$cd;--rad:$rad;--line:${mu}33}
+*{box-sizing:border-box}
+body{margin:0;font-family:$font;background:var(--bg);color:var(--fg);line-height:1.6}
+a{color:var(--ac)}
+.wrap{max-width:960px;margin:0 auto;padding:0 20px}
+header.site{background:var(--ac);color:var(--cd)}
+header.site .wrap{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-top:14px;padding-bottom:14px}
+header.site b{font-size:18px}
+header.site nav a{color:var(--cd);text-decoration:none;margin-left:16px;font-size:15px;opacity:.85}
+header.site nav a.active,header.site nav a:hover{text-decoration:underline;opacity:1}
+.hero{padding:56px 0 20px}
+.hero h1{font-size:36px;margin:0 0 8px}
+.hero p.lead{font-size:18px;color:var(--mu);max-width:640px;margin:0 0 20px}
+.btn{display:inline-block;background:var(--ac);color:var(--cd);padding:10px 22px;border-radius:var(--rad);text-decoration:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;padding:8px 0 32px}
+.card{background:var(--cd);border:1px solid var(--line);border-radius:var(--rad);padding:18px}
+.card b{display:block;margin-bottom:6px}
+.card span{color:var(--mu);font-size:14px}
+h1.sec,h2.sec{font-size:24px;margin:32px 0 10px}
+.item{padding:16px 0;border-top:1px solid var(--line)}
+.item h3{margin:0 0 4px;font-size:17px;color:var(--ac)}
+.item p{margin:0;color:var(--mu)}
+.meta{color:var(--mu);font-size:13px}
+.post{padding:18px 0;border-top:1px solid var(--line)}
+.post h3{margin:2px 0 4px;font-size:18px}
+.post h3 a{color:var(--ac);text-decoration:none}
+.post h3 a:hover{text-decoration:underline}
+.post p{margin:0;color:var(--mu)}
+.article{max-width:680px;margin:0 auto;padding:36px 20px 48px}
+.article h1{font-size:30px;margin:8px 0 4px}
+.article p{margin:14px 0}
+.back{display:inline-block;margin-top:24px}
+.info{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;padding:8px 0 24px}
+form{max-width:520px;padding:8px 0 48px}
+label{display:block;margin:14px 0 4px;font-size:14px;color:var(--mu)}
+input,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:var(--rad);background:var(--cd);color:var(--fg);font:inherit}
+button{margin-top:16px;background:var(--ac);color:var(--cd);border:0;padding:10px 22px;border-radius:var(--rad);font:inherit;cursor:pointer}
+footer.site{color:var(--mu);font-size:13px;padding:26px 0 40px;border-top:1px solid var(--line);margin-top:24px}
+@media(max-width:640px){.hero h1{font-size:28px}header.site nav a{margin-left:10px}}
+CSSEOF
+    chmod 644 "${dir}/style.css" 2>/dev/null || true
+
+    cat > "${dir}/favicon.svg" <<FAVEOF
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="$ac"/><text x="32" y="43" font-size="34" font-family="Georgia,serif" fill="$cd" text-anchor="middle">${name:0:1}</text></svg>
+FAVEOF
+    chmod 644 "${dir}/favicon.svg" 2>/dev/null || true
+
+    printf 'User-agent: *\nAllow: /\n' > "${dir}/robots.txt" 2>/dev/null || true
+    chmod 644 "${dir}/robots.txt" 2>/dev/null || true
+
+    # ── Страницы ────────────────────────────────────────────────────────
+    # 1. Главная
+    body="<main class=\"wrap\">
+<section class=\"hero\"><h1>${name}</h1><p class=\"lead\">${tag}</p><a class=\"btn\" href=\"services.html\">${sect}</a></section>
+<section class=\"grid\">"
+    for ((k = 0; k < 3; k++)); do
+        body+="<div class=\"card\"><b>${ti[k]}</b><span>${tx[k]}</span></div>"
+    done
+    body+="</section>
+<h2 class=\"sec\">${blog_label}</h2>"
+    for ((k = 0; k < 2; k++)); do
+        body+="<div class=\"post\"><span class=\"meta\">${pdate[k]}</span><h3><a href=\"post-$((k + 1)).html\">${ti[k]}</a></h3><p>${tx[k]}</p></div>"
+    done
+    body+="</main>"
+    mask_render_page "$dir" "index.html" "home" "" "$body"
+
+    # 2. О нас
+    about_pool=(
+        "${name} was started in ${found_year} by a small team who wanted to do things slowly and properly."
+        "What began as a one-room workshop has become a familiar address for people from the neighbourhood."
+        "We keep the list of things we do on purpose, so every one of them can be done well."
+        "Most of what we know was learned by hand, one project at a time, over many years."
+        "People come back because nothing here is rushed and nothing is hidden."
+        "A plain and honest way of working is still the best one we know."
+    )
+    pidx=()
+    for ((k = 0; k < 6; k++)); do pidx+=("$k"); done
+    for ((k = 0; k < 6; k++)); do
+        j=$(mask_rnd "$k" 5)
+        t=${pidx[k]}; pidx[k]=${pidx[j]}; pidx[j]=$t
+    done
+    body="<main class=\"wrap\">
+<h1 class=\"sec\">About ${name}</h1>
+<p>${about_pool[${pidx[0]}]}</p>
+<p>${about_pool[${pidx[1]}]}</p>
+<p>${about_pool[${pidx[2]}]}</p>
+<section class=\"grid\">"
+    for ((k = 0; k < 3; k++)); do
+        body+="<div class=\"card\"><b>${ti[k]}</b><span>${tx[k]}</span></div>"
+    done
+    body+="</section>
+<p class=\"meta\">Established ${found_year}. ${addr}</p>"
+    [[ -n "${foot:-}" ]] && body+="<p class=\"meta\">${foot}</p>"
+    body+="</main>"
+    mask_render_page "$dir" "about.html" "about" "About" "$body"
+
+    # 3. Услуги / разделы
+    body="<main class=\"wrap\">
+<h1 class=\"sec\">${sect}</h1>"
+    for ((k = 0; k < n; k++)); do
+        body+="<div class=\"item\"><h3>${all_t[k]}</h3><p>${all_x[k]}</p></div>"
+    done
+    body+="<p class=\"meta\">${hours}. If your question is not listed here, just call us.</p>
+</main>"
+    mask_render_page "$dir" "services.html" "sect" "$sect" "$body"
+
+    # 4. Блог (список)
+    body="<main class=\"wrap\">
+<h1 class=\"sec\">${blog_label}</h1>"
+    for ((k = 0; k < 3; k++)); do
+        body+="<div class=\"post\"><span class=\"meta\">${pdate[k]}</span><h3><a href=\"post-$((k + 1)).html\">${ti[k]}</a></h3><p>${tx[k]}</p></div>"
+    done
+    body+="</main>"
+    mask_render_page "$dir" "blog.html" "blog" "$blog_label" "$body"
+
+    # 5-7. Статьи блога
+    intro_pool=(
+        "We have been meaning to write this down for a while, so here it is."
+        "A short note from the workshop, written between two jobs."
+        "Some news from us, in case you were wondering what we have been up to."
+        "This started as a question from a customer and turned into a small project."
+        "A few words about how this came about, for anyone interested."
+    )
+    outro_pool=(
+        "If that sounds like something you need, write to us and we will find a time."
+        "We will add more photos once the next batch is ready."
+        "Thanks for reading, and see you soon."
+        "Questions are welcome by phone or at the front desk."
+        "More details will follow next week."
+    )
+    for ((k = 0; k < 3; k++)); do
+        intro=$(mask_pick "${intro_pool[@]}")
+        outro=$(mask_pick "${outro_pool[@]}")
+        body="<main><article class=\"article\">
+<p class=\"meta\">${pdate[k]}</p>
+<h1>${ti[k]}</h1>
+<p>${intro}</p>
+<p>${tx[k]}</p>
+<p>${outro}</p>
+<a class=\"back\" href=\"blog.html\">&larr; Back to ${blog_label}</a>
+</article></main>"
+        mask_render_page "$dir" "post-$((k + 1)).html" "blog" "${ti[k]}" "$body"
+    done
+
+    # 8. Контакты
+    body="<main class=\"wrap\">
+<h1 class=\"sec\">Contact</h1>
+<section class=\"info\">
+<div class=\"card\"><b>Address</b><span>${addr}</span></div>
+<div class=\"card\"><b>Hours</b><span>${hours}</span></div>
+<div class=\"card\"><b>Phone</b><span>${phone}</span></div>
+<div class=\"card\"><b>Email</b><span>${email}</span></div>
+</section>
+<form>
+<label for=\"cf-name\">Name</label><input id=\"cf-name\" name=\"name\">
+<label for=\"cf-email\">Email</label><input id=\"cf-email\" type=\"email\" name=\"email\">
+<label for=\"cf-msg\">Message</label><textarea id=\"cf-msg\" name=\"message\" rows=\"4\"></textarea>
+<button type=\"submit\">Send</button>
+</form>
+</main>"
+    mask_render_page "$dir" "contact.html" "contact" "Contact" "$body"
+
+    local count
+    count=$(find "$dir" -maxdepth 1 -name '*.html' 2>/dev/null | wc -l)
+    info "Маскирующий сайт сгенерирован: $dir (${count} страниц)"
 }
 
 configure_nginx() {
@@ -572,7 +791,7 @@ configure_nginx() {
     ufw allow 80/tcp >/dev/null 2>&1 || true
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
     mkdir -p /etc/nginx/sites-enabled /var/www/3xui-mask
-    generate_mask_site /var/www/3xui-mask/index.html
+    generate_mask_site /var/www/3xui-mask
 }
 
 # ── 6. Создание inbounds через SQLite ───────────────────────────────────────
@@ -985,7 +1204,7 @@ server {
     location /${TROJAN_GRPC_SERVICE}/ { grpc_pass grpc://127.0.0.1:2446; grpc_set_header Host \$host; }
     location ${VMESS_WS_PATH} { proxy_pass http://127.0.0.1:2447; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
     location ${MTPROTO_WS_PATH} { proxy_pass http://127.0.0.1:2449; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
-    location / { root /var/www/3xui-mask; index index.html; }
+    location / { root /var/www/3xui-mask; index index.html; try_files \$uri \$uri.html \$uri/ /index.html; }
 }
 server {
     listen 80;
