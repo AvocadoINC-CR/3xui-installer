@@ -189,7 +189,7 @@ flag_from_country_code() {
 install_base() {
     stage "Обновление пакетов"
     apt-get update -qq >/dev/null 2>&1 || true
-    apt-get install -y -qq curl wget openssl sqlite3 nginx ufw fail2ban >/dev/null 2>&1 || true
+    apt-get install -y -qq curl wget openssl sqlite3 nginx ufw fail2ban python3 >/dev/null 2>&1 || true
     stage "Готово"
 }
 
@@ -608,7 +608,103 @@ systemctl restart fail2ban >/dev/null 2>&1 || true
 info "Fail2Ban: активны jail-ы (SSH, Nginx)"
 }
 
-# ── 8. Настройка подписки ──────────────────────────────────────────────────
+# ── 8. Правило маршрутизации: блокировка рекламы ───────────────────────────
+configure_routing_block_ads() {
+    stage "Настройка блокировки рекламы"
+    if ! command -v python3 >/dev/null 2>&1; then
+        warn "python3 не найден, пропускаю правило блокировки рекламы"
+        return 0
+    fi
+    if [[ ! -f "$XUI_DB" ]]; then
+        warn "База 3x-ui не найдена, пропускаю правило блокировки рекламы"
+        return 0
+    fi
+    systemctl stop x-ui >/dev/null 2>&1 || true
+    sleep 1
+    python3 - "$XUI_DB" >>"$LOG" 2>&1 <<'PY'
+import json, sqlite3, sys
+
+db = sys.argv[1]
+con = sqlite3.connect(db)
+cur = con.cursor()
+cur.execute("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, value TEXT)")
+cur.execute("SELECT value FROM settings WHERE key='xrayTemplateConfig' LIMIT 1")
+row = cur.fetchone()
+if not row or not row[0]:
+    print("NO_XRAY_TEMPLATE")
+    raise SystemExit(0)
+
+cfg = json.loads(row[0])
+
+# Ensure outbounds exist and include blocked/direct tags.
+outbounds = cfg.setdefault("outbounds", [])
+if not isinstance(outbounds, list):
+    outbounds = []
+    cfg["outbounds"] = outbounds
+
+def has_tag(tag):
+    return any(isinstance(o, dict) and o.get("tag") == tag for o in outbounds)
+
+if not has_tag("direct"):
+    outbounds.insert(0, {"protocol": "freedom", "settings": {}, "tag": "direct"})
+if not has_tag("blocked"):
+    outbounds.append({"protocol": "blackhole", "settings": {}, "tag": "blocked"})
+
+routing = cfg.setdefault("routing", {})
+if not isinstance(routing, dict):
+    routing = {}
+    cfg["routing"] = routing
+rules = routing.setdefault("rules", [])
+if not isinstance(rules, list):
+    rules = []
+    routing["rules"] = rules
+
+new_rule = {
+    "type": "field",
+    "domain": ["geosite:category-ads-all"],
+    "outboundTag": "blocked"
+}
+
+def is_ads_block_rule(r):
+    return isinstance(r, dict) and r.get("outboundTag") == "blocked" and "geosite:category-ads-all" in (r.get("domain") or [])
+
+# Remove duplicates of the same rule.
+rules = [r for r in rules if not is_ads_block_rule(r)]
+
+# Insert above geoip:private / bittorrent rules, but keep API rule at top if present.
+insert_at = len(rules)
+for i, r in enumerate(rules):
+    if not isinstance(r, dict):
+        continue
+    inbound_tags = r.get("inboundTag") or []
+    ips = r.get("ip") or []
+    protocols = r.get("protocol") or []
+    if "api" in inbound_tags:
+        continue
+    if "geoip:private" in ips or "bittorrent" in protocols:
+        insert_at = i
+        break
+
+rules.insert(insert_at, new_rule)
+routing["rules"] = rules
+cfg["routing"] = routing
+
+val = json.dumps(cfg, ensure_ascii=False, separators=(",", ":"))
+cur.execute("UPDATE settings SET value=? WHERE key='xrayTemplateConfig'", (val,))
+if cur.rowcount == 0:
+    cur.execute("INSERT INTO settings (key,value) VALUES ('xrayTemplateConfig', ?)", (val,))
+con.commit()
+print("OK")
+PY
+    local rc=$?
+    if [[ $rc -eq 0 ]]; then
+        info "Правило маршрутизации добавлено: Block Ads (geosite:category-ads-all -> blocked)"
+    else
+        warn "Не удалось добавить правило блокировки рекламы (см. $LOG)"
+    fi
+}
+
+# ── 9. Настройка подписки ──────────────────────────────────────────────────
 configure_subscription() {
     stage "Настройка подписки"
     if ! command -v sqlite3 &>/dev/null; then
@@ -812,6 +908,7 @@ main() {
     setup_ssl
     setup_masking() { :; }
     configure_protocols
+    configure_routing_block_ads
     configure_subscription
     install_fail2ban
     save_installer() {
