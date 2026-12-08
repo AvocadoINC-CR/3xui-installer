@@ -55,6 +55,10 @@ PANEL_BASE_PATH="/"
 NGINX_PORT="443"
 WBP=""
 
+# Роль панели: master (основная) или node (узел для подключения к другой панели)
+PANEL_ROLE="master"
+NODE_API_TOKEN=""
+
 pub_host=""
 
 # ── Функция перезапуска x-ui ──────────────────────────────────────────────
@@ -290,6 +294,7 @@ setup_panel() {
     upsert_setting subClashPath "/owaq9r7z24srfudw/"
     upsert_setting subEncrypt "true"
     upsert_setting subShowInfo "true"
+    upsert_setting 3xuiInstallerRole "$PANEL_ROLE"
     ADMIN_USER="admin_$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 6)"
     ADMIN_PASS="$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 14)"
     /usr/local/x-ui/x-ui setting -username "$ADMIN_USER" -password "$ADMIN_PASS" >/dev/null 2>&1 || true
@@ -777,6 +782,54 @@ configure_subscription() {
     info "Подписка настроена: ${C}${count}${NC} инбаундов (база: ${sub_uri})"
 }
 
+# ── 8b. Роль панели: API-токен для подключения узла к основной панели ──────
+configure_panel_role() {
+    if [[ "${PANEL_ROLE}" != "node" ]]; then
+        info "Роль панели: master (основная). Узлы добавляются через Nodes → Add node."
+        return 0
+    fi
+    stage "Создание API-токена узла (scope: admin)"
+    systemctl start x-ui >/dev/null 2>&1 || true
+    local i=0
+    while [[ $i -lt 15 ]]; do
+        if ss -tlnp 2>/dev/null | grep -q ":${PANEL_PORT} "; then
+            break
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+
+    NODE_API_TOKEN=""
+    local xui_bin="/usr/local/x-ui/x-ui"
+    [[ -x "$xui_bin" ]] || xui_bin=$(command -v x-ui 2>/dev/null || true)
+
+    # Основной путь: официальная CLI-команда 3x-ui (plaintext возвращается только при создании)
+    if [[ -n "$xui_bin" && -x "$xui_bin" ]]; then
+        NODE_API_TOKEN=$("$xui_bin" setting -getApiToken -tokenName=3xui-installer-node -tokenScope=admin 2>>"$LOG" \
+            | sed -n 's/^apiToken:[[:space:]]*//p' | tail -n 1 | tr -d '[:space:]')
+    fi
+
+    # Fallback: вставляем SHA-256 хеш токена напрямую в базу панели
+    if [[ -z "$NODE_API_TOKEN" ]]; then
+        local pt h now
+        pt=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 48)
+        h=$(printf '%s' "$pt" | sha256sum | awk '{print $1}')
+        now=$(date +%s)
+        if [[ -n "$pt" && -n "$h" && -f "$XUI_DB" ]] && sqlite3 "$XUI_DB" \
+            "CREATE TABLE IF NOT EXISTS api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, token TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT 'admin', expires_at INTEGER NOT NULL DEFAULT 0);
+             DELETE FROM api_tokens WHERE name='3xui-installer-node';
+             INSERT INTO api_tokens (name, token, enabled, created_at, scope, expires_at) VALUES ('3xui-installer-node', '$h', 1, $now, 'admin', 0);" >>"$LOG" 2>&1; then
+            NODE_API_TOKEN="$pt"
+        fi
+    fi
+
+    if [[ -n "$NODE_API_TOKEN" ]]; then
+        info "API-токен узла создан (имя: 3xui-installer-node, scope: admin)"
+    else
+        warn "Не удалось создать API-токен. Создайте его вручную: панель → Settings → API Tokens → Create (scope: admin)"
+    fi
+}
+
 # ── 9. Финальная настройка и вывод ─────────────────────────────────────────
 write_nginx_and_display() {
     stage "Финальная настройка Nginx"
@@ -871,7 +924,25 @@ NGINXEOF
     echo -e "  ${C}URL панели:${NC}  ${panel_url}"
     echo -e "  ${C}URL подписки:${NC}${sub_url}"
     echo -e "  ${C}IP сервера:${NC}  ${real_ip}"
+    echo -e "  ${C}Роль панели:${NC} ${PANEL_ROLE}"
     echo -e "  ${C}Protocols:${NC}   REALITY, Hysteria2, XHTTP, VLESS-WS, Trojan-gRPC, VMess-WS, Shadowsocks, TUIC, MTProto-WS"
+    if [[ "${PANEL_ROLE}" == "node" ]]; then
+        local tls_hint="verify"
+        [[ "${SSL_MODE}" == "selfsigned" ]] && tls_hint="skip (self-signed сертификат)"
+        echo -e "${C}────────────────────────────────────────────${NC}"
+        echo -e "  ${Y}Подключение узла к основной панели (Nodes → Add node):${NC}"
+        echo -e "  ${C}Адрес:${NC}         ${public_host}"
+        echo -e "  ${C}Порт:${NC}          ${NGINX_PORT}"
+        echo -e "  ${C}Базовый путь:${NC}  ${panel_path}"
+        echo -e "  ${C}Scheme:${NC}        https"
+        echo -e "  ${C}TLS verify:${NC}    ${tls_hint}"
+        if [[ -n "$NODE_API_TOKEN" ]]; then
+            echo -e "  ${C}API Токен:${NC}     ${NODE_API_TOKEN}"
+        else
+            echo -e "  ${C}API Токен:${NC}     не создан (см. ${LOG}); создайте вручную: Settings → API Tokens (scope: admin)"
+        fi
+        echo -e "  ${Y}Примечание:${NC} при повторной установке токен перевыпускается — обновите его в основной панели."
+    fi
     echo -e "${C}────────────────────────────────────────────${NC}"
     echo -e "${Y}Важно:${NC} смените пароль SSH, если используете парольную аутентификацию."
     echo ""
@@ -929,6 +1000,15 @@ main() {
     check_root
     info "IP сервера: $(get_ip)"
     real_ip=$(get_ip)
+    # Роль панели: спрашиваем сразу, до установки (влияет на создание API-токена ниже)
+    local role_in
+    role_in=$(ask "Эта панель будет основной (master) или узлом (node) другой панели? [master]: " "master")
+    role_in=$(echo "$role_in" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    case "$role_in" in
+        node|nodes|n|1|узел|Узел) PANEL_ROLE="node" ;;
+        *) PANEL_ROLE="master" ;;
+    esac
+    info "Роль панели: ${PANEL_ROLE}"
     install_base
     install_3xui || exit 1
     setup_panel
@@ -939,6 +1019,7 @@ main() {
     configure_routing_block_ads
     configure_subscription
     install_fail2ban
+    configure_panel_role
     save_installer() {
         local target="/usr/local/bin/3xui-installer"
         local target_sh="/usr/local/bin/3xui-installer.sh"
