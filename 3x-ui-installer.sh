@@ -36,6 +36,13 @@ REALITY_PORT=""
 HY2_PORT="2443"
 TUIC_PORT="4430"
 
+# Randomized per-install paths/service names (anti-signature), similar to 3X-UI_KIT style
+XHTTP_PATH="/xhttp"
+VLESS_WS_PATH="/vless"
+TROJAN_GRPC_SERVICE="trojan"
+VMESS_WS_PATH="/vmess"
+MTPROTO_WS_PATH="/mtproto"
+
 domain=""
 SSL_MODE="none"
 SSL_CERT=""
@@ -496,6 +503,13 @@ configure_protocols() {
     local ss_port
     ss_port=$(pick_free_port "${reserved_ports}") || ss_port=$(shuf -i 10000-60000 -n 1)
 
+    # Randomized paths/service names (like 3X-UI_KIT style) to avoid fixed signatures
+    XHTTP_PATH="/$(openssl rand -hex 5)"
+    VLESS_WS_PATH="/$(openssl rand -hex 5)"
+    TROJAN_GRPC_SERVICE="$(openssl rand -hex 4)"
+    VMESS_WS_PATH="/$(openssl rand -hex 5)"
+    MTPROTO_WS_PATH="/$(openssl rand -hex 5)"
+
     local vuuid; vuuid=$(gen_uuid)
     local huuid; huuid=$(gen_uuid)
     local tuuid; tuuid=$(gen_uuid)
@@ -525,7 +539,7 @@ configure_protocols() {
         sql_settings=${settings//\'/\'\'}
         sql_stream=${stream//\'/\'\'}
         sql_tag=${tag//\'/\'\'}
-        sqlite3 "$XUI_DB" "INSERT INTO inbounds (user_id, remark, enable, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1, '${sql_remark}', 1, '${sql_listen}', ${port}, '${sql_proto}', '${sql_settings}', '${sql_stream}', '${sql_tag}', '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]}');" 2>/dev/null
+        sqlite3 "$XUI_DB" "INSERT INTO inbounds (user_id, remark, enable, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1, '${sql_remark}', 1, '${sql_listen}', ${port}, '${sql_proto}', '${sql_settings}', '${sql_stream}', '${sql_tag}', '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\",\"quic\"],\"metadataOnly\":false,\"routeOnly\":false}');" 2>/dev/null
         if [[ $? -eq 0 ]]; then
             info "  ${M}${remark}${NC} ✓ (порт ${port})"
         else
@@ -542,16 +556,16 @@ configure_protocols() {
     add_inbound "${remark_prefix}Hysteria2" "$HY2_PORT" "hysteria" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
     # Nginx-proxied inbounds: TLS is terminated by nginx, backend must be plain (no TLS).
     xhttp_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"xhttp@3xui\"}],\"decryption\":\"none\"}"
-    xhttp_stream="{\"network\":\"xhttp\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"xhttpSettings\":{\"path\":\"/xhttp\",\"host\":\"\",\"headers\":{}}}"
+    xhttp_stream="{\"network\":\"xhttp\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"xhttpSettings\":{\"path\":\"${XHTTP_PATH}\",\"host\":\"\",\"headers\":{}}}"
     add_inbound "${remark_prefix}XHTTP" "2444" "vless" "127.0.0.1" "$xhttp_settings" "$xhttp_stream" "3xui-installer-xhttp"
     vlessws_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vless-ws@3xui\"}],\"decryption\":\"none\"}"
-    vlessws_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/vless\",\"headers\":{}}}"
+    vlessws_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${VLESS_WS_PATH}\",\"headers\":{}}}"
     add_inbound "${remark_prefix}VLESS-WebSocket" "2445" "vless" "127.0.0.1" "$vlessws_settings" "$vlessws_stream" "3xui-installer-vless-ws"
     trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"trojan@3xui\"}],\"fallbacks\":[]}"
-    trojan_stream="{\"network\":\"grpc\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"grpcSettings\":{\"serviceName\":\"trojan\",\"multiMode\":false}}"
+    trojan_stream="{\"network\":\"grpc\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"grpcSettings\":{\"serviceName\":\"${TROJAN_GRPC_SERVICE}\",\"multiMode\":false}}"
     add_inbound "${remark_prefix}Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "3xui-installer-trojan"
     vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]}"
-    vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/vmess\",\"headers\":{}}}"
+    vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${VMESS_WS_PATH}\",\"headers\":{}}}"
     add_inbound "${remark_prefix}VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
     ss_settings="{\"method\":\"chacha20-ietf-poly1305\",\"password\":\"${spass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"${spass}\",\"method\":\"chacha20-ietf-poly1305\"}]}"
     ss_stream="{\"network\":\"tcp\",\"security\":\"none\"}"
@@ -562,7 +576,7 @@ configure_protocols() {
     add_inbound "${remark_prefix}TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "3xui-installer-tuic"
     mtsecret="ee$(openssl rand -hex 16)"
     mt_settings="{\"users\":[{\"secret\":\"${mtsecret}\",\"email\":\"mtproto@3xui\"}]}"
-    mt_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"same\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"/mtproto\",\"headers\":{}}}"
+    mt_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"same\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${MTPROTO_WS_PATH}\",\"headers\":{}}}"
     add_inbound "${remark_prefix}MTProto-WS" "2449" "mtproto" "127.0.0.1" "$mt_settings" "$mt_stream" "3xui-installer-mtproto"
     ufw allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
     ufw allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
@@ -800,11 +814,11 @@ server {
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection "upgrade";
     }
-    location /xhttp { grpc_pass grpc://127.0.0.1:2444; grpc_set_header Host \$host; grpc_read_timeout 300s; grpc_send_timeout 300s; client_body_timeout 300s; }
-    location /vless { proxy_pass http://127.0.0.1:2445; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
-    location /trojan { grpc_pass grpc://127.0.0.1:2446; grpc_set_header Host \$host; }
-    location /vmess { proxy_pass http://127.0.0.1:2447; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
-    location /mtproto { proxy_pass http://127.0.0.1:2449; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
+    location ${XHTTP_PATH} { grpc_pass grpc://127.0.0.1:2444; grpc_set_header Host \$host; grpc_read_timeout 300s; grpc_send_timeout 300s; client_body_timeout 300s; }
+    location ${VLESS_WS_PATH} { proxy_pass http://127.0.0.1:2445; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
+    location /${TROJAN_GRPC_SERVICE}/ { grpc_pass grpc://127.0.0.1:2446; grpc_set_header Host \$host; }
+    location ${VMESS_WS_PATH} { proxy_pass http://127.0.0.1:2447; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
+    location ${MTPROTO_WS_PATH} { proxy_pass http://127.0.0.1:2449; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection "upgrade"; proxy_set_header Host \$host; proxy_read_timeout 86400; }
     location / { root /var/www/3xui-mask; index index.html; }
 }
 server {
@@ -857,7 +871,7 @@ NGINXEOF
     echo -e "  ${C}URL панели:${NC}  ${panel_url}"
     echo -e "  ${C}URL подписки:${NC}${sub_url}"
     echo -e "  ${C}IP сервера:${NC}  ${real_ip}"
-    echo -e "  ${C}Protocols:${NC}   REALITY, Hysteria2, XHTTP, VLESS-WS, Trojan-gRPC, VMess-WS, Shadowsocks-WS, TUIC, MTProto-WS"
+    echo -e "  ${C}Protocols:${NC}   REALITY, Hysteria2, XHTTP, VLESS-WS, Trojan-gRPC, VMess-WS, Shadowsocks, TUIC, MTProto-WS"
     echo -e "${C}────────────────────────────────────────────${NC}"
     echo -e "${Y}Важно:${NC} смените пароль SSH, если используете парольную аутентификацию."
     echo ""
