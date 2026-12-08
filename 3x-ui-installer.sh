@@ -451,6 +451,119 @@ setup_ssl() {
 }
 
 # ── 5. Nginx reverse proxy ──────────────────────────────────────────────────
+# ── Генератор маскирующей страницы (случайный «нормальный» сайт) ────────────
+mask_rnd() { shuf -i "$1-$2" -n 1 2>/dev/null || printf '%s' "$1"; }
+mask_pick() {
+    [[ $# -gt 0 ]] || return 0
+    local i
+    i=$(mask_rnd 1 $#)
+    shift $((i - 1))
+    printf '%s' "$1"
+}
+
+# Собирает случайную статическую страницу-заглушку: тема, название, тексты,
+# вёрстка, палитра и шрифт подбираются при каждом вызове. Без внешних шрифтов,
+# скриптов и ссылок — только локальный HTML. Аргумент $1 — путь для записи
+# (без аргумента печатает HTML в stdout).
+generate_mask_site() {
+    local out="${1:-}"
+    local year kind sfx tags items foot name tag font rad bg fg ac mu cd addr copy h k j t mo yy
+    local -a ti tx opts idx mon
+    year=$(date +%Y 2>/dev/null || echo "2026")
+
+    # тип (b – название места, p – имя человека)|слова для названия|подзаголовки|
+    # пункты «заголовок~текст» (через ^)|подпись вместо адреса (опционально).
+    # В текстах нельзя символы | ^ ~ & < > и двойные кавычки.
+    IFS='|' read -r kind sfx tags items foot <<<"$(mask_pick \
+"b|Coffee^Cafe^Coffee House^Coffee Roasters|Small-batch coffee and slow mornings.^Freshly roasted beans, pastries and a quiet corner.^Good coffee, made without hurry.|Our beans~Single-origin lots roasted every week.^Breakfast~Toast, granola and pastries from the oven.^Brew bar~Filter, espresso and one seasonal drink.^Take home~Whole beans in 250 g bags.^Hours~Weekdays 8 to 6, weekends 9 to 4." \
+"b|Bakery^Bakehouse^Bread Co.|Sourdough baked before sunrise.^Bread, buns and cakes from a wood-fired oven.^A neighbourhood bakery since long ago.|Daily bread~Rye, spelt and white sourdough every morning.^Pastries~Cinnamon buns, croissants and fruit tarts.^Cakes to order~Birthday cakes, two days ahead.^Flour~We mill part of our grain on site.^Hours~Open daily from 7 until the bread runs out." \
+"p|Photography^Photo Studio^Pictures|Portraits, weddings and quiet landscapes.^Natural light and honest moments.^Stories told in pictures.|Portraits~Relaxed sessions outdoors or in the studio.^Weddings~Full-day coverage with a printed album.^Landscapes~Limited prints from northern coasts.^Prints~Archival paper, signed and numbered.^Booking~Sessions booked about a month ahead.|Written slowly, updated now and then" \
+"p|Notes^Journal^Field Notes|Small notes on things I learn.^Writing things down so I do not forget them.^Thoughts on books, tools and long walks.|Reading log~Short notes on every book I finished.^Plain text~Why my notes live in simple files.^A slower kitchen~Learning to bake bread on weekends.^Walking the coast~Notes from a week on foot.^Small habits~What stuck after a year of changes.|Written slowly, updated now and then" \
+"b|Books^Bookshop^Book Room|New and second-hand books.^A small shop with a big back room.^Books, maps and a reading chair.|New arrivals~Fiction, travel and essays every Friday.^Second-hand~Used books in good condition.^Children~Picture books and stories.^Book club~First Thursday of every month.^Orders~Anything in print within a week." \
+"b|Bicycles^Bike Works^Cycle Shop|Repairs, parts and friendly advice.^Keeping the town on two wheels.^Bikes fixed while you drink a coffee.|Repairs~Brakes, gears and wheels the same day.^Service~A full check-up before the season.^Second-hand~City and touring bikes.^Parts~Tyres, chains, lights and locks.^Workshop~Monday to Saturday, no appointment." \
+"b|Flowers^Florist^Flower Shop|Seasonal flowers arranged by hand.^Bouquets for every day and occasion.^Fresh stems from local growers.|Bouquets~Hand-tied and wrapped in paper.^Weddings~Flowers for the ceremony and tables.^Plants~Easy houseplants for small flats.^Subscriptions~A fresh bouquet every week.^Delivery~Same-day delivery across town." \
+"b|Yoga^Yoga House^Yoga Studio|Slow classes for busy people.^Move, breathe and rest.^A calm room in the middle of town.|Morning flow~A gentle start, all levels welcome.^Beginners~A four-week course covering basics.^Stretch and rest~Evening classes after work.^Private sessions~One-to-one by appointment.^Timetable~Classes every day except Sunday." \
+"b|Translations^Language Services^Translation|English, German and Spanish translations.^Clear texts in another language.^Careful work for people and small firms.|Documents~Certificates, letters and contracts.^Websites~Pages adapted for readers.^Editing~Proofreading for non-native speakers.^Deadlines~Short texts ready in two days.^Quote~Send the text, get a price within a day." \
+"b|Architects^Architecture^Design Studio|Homes and small buildings.^Quiet buildings that age well.^Design for houses, shops and gardens.|Houses~New homes and careful renovations.^Interiors~Kitchens, shelves and lighting.^Planning~Drawings and paperwork for permits.^Projects~Recent work available on request.^Visits~Meetings at the studio by appointment." \
+"b|Woodworks^Furniture^Joinery|Furniture made to last.^Solid wood, simple shapes.^Tables, shelves and cabinets by hand.|Tables~Oak and ash dining tables to size.^Shelves~Bookcases for awkward corners.^Repairs~Old chairs brought back to life.^Materials~Wood from local sawmills, natural oils.^Workshop~Visitors welcome on Saturdays." \
+"b|Guesthouse^Inn^Rooms|Six rooms and a big breakfast.^A quiet place near the old town.^Simple rooms with a garden view.|Rooms~Double and twin rooms with baths.^Breakfast~Served from 8 to 10 in the garden room.^Location~Ten minutes on foot from the station.^Long stays~Lower rates for a week or more.^Booking~Write or call, we answer the same day." \
+"b|Ceramics^Pottery^Clay Works|Handmade cups, bowls and plates.^Stoneware for everyday use.^A small pottery with an open door.|Tableware~Plates fired at high temperature.^Classes~Wheel classes on weekday evenings.^Commissions~Sets for cafes and restaurants.^Glazes~Mixed in the studio from simple recipes.^Studio shop~Open on Fridays and Saturdays." \
+"b|Music School^Piano Lessons^Music Room|Lessons for all ages.^Piano, guitar and singing.^Learn to play the music you love.|Piano~Lessons for beginners and returning players.^Guitar~Chords to fingerstyle.^Singing~Voice lessons for solo work.^Concerts~Students play twice a year.^Trial lesson~The first half hour is free.")"
+
+    if [[ "${kind:-}" == "p" ]]; then
+        name="$(mask_pick Anna Clara Daniel Elena Felix Hanna Iris Jonas Lena Lucas Maya Nina Oscar Paula Ruth Simon Tom Vera)"
+        name+=" $(mask_pick Avery Bell Carter Dale Ellis Foster Grant Hale Hart Lowe Marsh Moreau Nolan Price Reyes Sato Vance Wells)"
+    else
+        name=$(mask_pick Alder Amber Ashgrove Birch Bluestone Bramble Brightwater Cedar Clover Copper Driftwood Eastgate Fern Fieldstone \
+            Foxglove Granite Greenway Hazel Heron Highland Hillcrest Juniper Kestrel Lakeside Lantern Larch Linden Maple Meadow Mill Moss \
+            Northfield Oakridge Orchard Pinecone Quiet\ Hill Red\ Door Riverside Rowan Saffron Saltmarsh Sparrow Stonebridge Sunfield \
+            Thistle Tidewater Two\ Rivers Westbrook Willow Wren)
+    fi
+    IFS='^' read -ra opts <<<"${sfx:-}"
+    name+=" $(mask_pick "${opts[@]}")"
+    IFS='^' read -ra opts <<<"${tags:-}"
+    tag=$(mask_pick "${opts[@]}")
+    # Три пункта из пяти в случайном порядке
+    IFS='^' read -ra opts <<<"${items:-}"
+    idx=(0 1 2 3 4)
+    for k in 0 1 2; do
+        j=$(mask_rnd "$k" 4)
+        t=${idx[k]}; idx[k]=${idx[j]}; idx[j]=$t
+    done
+    ti=(); tx=()
+    for k in 0 1 2; do
+        ti+=("${opts[${idx[k]}]%%~*}")
+        tx+=("${opts[${idx[k]}]#*~}")
+    done
+    read -r bg fg ac mu cd <<<"$(mask_pick "#f6f7f9 #1f2328 #0969da #57606a #ffffff" "#fdfaf4 #3b2f24 #8a5a2b #7a6a5a #fffdf8" \
+        "#111111 #eeeeee #d4a373 #a0a0a0 #1c1c1c" "#f4f1ea #2b2b2b #2f6f4f #6b6b6b #ffffff" "#fbfbfd #1d1d1f #c2410c #6e6e73 #ffffff" \
+        "#eef3f8 #102a43 #1f6feb #52606d #ffffff" "#fff8f3 #3d2c2e #b5485d #8c7376 #ffffff" "#f7f7f2 #222222 #6a4c93 #666666 #ffffff" \
+        "#0f172a #e2e8f0 #38bdf8 #94a3b8 #1e293b" "#fafaf9 #292524 #4d7c0f #78716c #ffffff")"
+    font=$(mask_pick "-apple-system,Segoe UI,Roboto,sans-serif" "Georgia,serif" "Helvetica,Arial,sans-serif" \
+        "ui-monospace,Menlo,Consolas,monospace" "Palatino,Book Antiqua,serif" "Verdana,Geneva,sans-serif")
+    rad=$(mask_pick 0 4px 6px 10px 16px)
+    addr=${foot:-$(mask_rnd 2 180) $(mask_pick Mill\ Lane Station\ Road Church\ Street Bridge\ Street Park\ Avenue Market\ Square \
+        Garden\ Row Orchard\ Way River\ Walk Hill\ Road Elm\ Street Harbour\ Road Chapel\ Lane Meadow\ Close)}
+    copy="&copy; $year $name"
+
+    h="<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$name</title><style>body{margin:0;font-family:$font;background:$bg;color:$fg}"
+    case $(mask_rnd 1 5) in
+        1) h+="body{min-height:100vh;display:grid;place-items:center;text-align:center}main{max-width:560px;padding:32px 20px}h1{font-size:38px;margin:0 0 10px}p{color:$mu;font-size:18px;line-height:1.5}.b{display:inline-block;margin-top:14px;padding:10px 22px;border-radius:$rad;background:$ac;color:$cd}small{display:block;margin-top:44px;color:$mu;font-size:13px}</style></head><body><main><h1>$name</h1><p>$tag</p><p>${tx[0]}</p><span class=\"b\">${ti[1]}</span><small>$addr &middot; $copy</small></main>" ;;
+        2) h+="header{background:$ac;color:$cd;padding:44px 20px;text-align:center}h1{margin:0 0 6px;font-size:28px}header p{margin:0;opacity:.85}main{max-width:820px;margin:32px auto;padding:0 20px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}.c{background:$cd;border:1px solid ${mu}33;border-radius:$rad;padding:18px}.c b{display:block;margin-bottom:6px}.c span{color:$mu;font-size:14px;line-height:1.5}footer{text-align:center;color:$mu;font-size:13px;padding:28px}</style></head><body><header><h1>$name</h1><p>$tag</p></header><main>"
+           for k in 0 1 2; do h+="<div class=\"c\"><b>${ti[k]}</b><span>${tx[k]}</span></div>"; done
+           h+="</main><footer>$addr &middot; $copy</footer>" ;;
+        3) h+="body{display:flex;min-height:100vh;line-height:1.6}nav{width:220px;background:$cd;border-right:1px solid ${mu}33;padding:28px 20px;box-sizing:border-box}nav b{display:block;margin-bottom:18px;color:$ac}nav p{margin:8px 0;color:$mu}main{flex:1;max-width:720px;padding:36px 32px}h1{font-size:26px;margin-top:0}h2{font-size:18px;margin:28px 0 6px}small{display:block;margin-top:40px;color:$mu}@media(max-width:640px){nav{display:none}}</style></head><body><nav><b>$name</b>"
+           for k in 0 1 2; do h+="<p>${ti[k]}</p>"; done
+           h+="</nav><main><h1>$tag</h1>"
+           for k in 0 1 2; do h+="<h2>${ti[k]}</h2><p>${tx[k]}</p>"; done
+           h+="<small>$copy</small></main>" ;;
+        4) h+="body{line-height:1.6}main{max-width:640px;margin:0 auto;padding:48px 20px}h1{font-size:24px;margin:0}header p{color:$mu;margin:4px 0 32px}article{padding:16px 0;border-top:1px solid ${mu}33}article h2{font-size:17px;margin:0;color:$ac}time{font-size:13px;color:$mu}article p{margin:6px 0 0}footer{margin-top:32px;font-size:13px;color:$mu}</style></head><body><main><header><h1>$name</h1><p>$tag</p></header>"
+           mon=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+           mo=$((10#$(date +%m 2>/dev/null || echo 1) - 1)); yy=$year
+           for k in 0 1 2; do
+               h+="<article><time>${mon[mo]} $(mask_rnd 1 28), $yy</time><h2>${ti[k]}</h2><p>${tx[k]}</p></article>"
+               mo=$((mo - $(mask_rnd 1 3)))
+               ((mo >= 0)) || { mo=$((mo + 12)); yy=$((yy - 1)); }
+           done
+           h+="<footer>$addr &middot; $copy</footer></main>" ;;
+        *) h+=".t{background:$fg;color:$bg;padding:56px 20px}.t div,main{max-width:760px;margin:0 auto}h1{font-size:34px;margin:0 0 8px}.t p{margin:0;color:$ac}main{padding:28px 20px 48px}.r{display:flex;gap:24px;padding:18px 0;border-bottom:1px solid ${mu}33}.r b{flex:0 0 180px;color:$ac}.r span{color:$mu}footer{padding-top:24px;font-size:13px;color:$mu}@media(max-width:600px){.r{display:block}}</style></head><body><div class=\"t\"><div><h1>$name</h1><p>$tag</p></div></div><main>"
+           for k in 0 1 2; do h+="<div class=\"r\"><b>${ti[k]}</b><span>${tx[k]}</span></div>"; done
+           h+="<footer>$addr &middot; $copy</footer></main>" ;;
+    esac
+    h+=$'</body></html>\n'
+
+    if [[ -n "$out" ]]; then
+        if ! printf '%s' "$h" > "$out" 2>/dev/null; then
+            warn "Не удалось записать маскирующую страницу: $out"
+            return 1
+        fi
+        chmod 644 "$out" 2>/dev/null || true
+        info "Маскирующая страница сгенерирована: $out"
+    else
+        printf '%s' "$h"
+    fi
+}
+
 configure_nginx() {
     stage "Настройка Nginx"
     NGINX_PORT=$(ask "Порт Nginx [443]: " "443")
@@ -1014,7 +1127,6 @@ main() {
     setup_panel
     configure_nginx
     setup_ssl
-    setup_masking() { :; }
     configure_protocols
     configure_routing_block_ads
     configure_subscription
