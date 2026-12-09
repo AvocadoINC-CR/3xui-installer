@@ -232,7 +232,7 @@ flag_from_country_code() {
 install_base() {
     stage "Обновление пакетов"
     apt-get update -qq >/dev/null 2>&1 || true
-    apt-get install -y -qq curl wget openssl sqlite3 nginx ufw fail2ban python3 >/dev/null 2>&1 || true
+    apt-get install -y -qq curl wget openssl sqlite3 nginx ufw fail2ban python3 qrencode >/dev/null 2>&1 || true
     stage "Готово"
 }
 
@@ -850,9 +850,15 @@ configure_protocols() {
     local vuuid; vuuid=$(gen_uuid)
     local huuid; huuid=$(gen_uuid)
     local tuuid; tuuid=$(gen_uuid)
-    local tpass; tpass=$(gen_pass 16)
-    local spass; spass=$(gen_pass 16)
-    local tupass; tupass=$(gen_pass 16)
+    local omega_pass; omega_pass=$(gen_pass 16)
+    local tpass="$omega_pass"
+    local spass="$omega_pass"
+    local tupass="$omega_pass"
+    local omega_email="omega"
+    local omega_sub_id
+    omega_sub_id=$(openssl rand -hex 8 2>/dev/null | tr -dc 'a-z0-9' | head -c 16)
+    [[ -z "$omega_sub_id" ]] && omega_sub_id=$(gen_pass 16 | tr 'A-Z' 'a-z')
+    OMEGA_SUB_ID="$omega_sub_id"
     local rsk; rsk=$(gen_hex 8)
     local rprivate="" rpub=""
     local xray_bin="${XUI_DIR}/bin/xray-linux-amd64"
@@ -891,34 +897,34 @@ configure_protocols() {
     }
     local s_cert="${SSL_CERT:-}" s_key="${SSL_KEY:-}"
     local reality_settings reality_stream hy2_settings hy2_stream xhttp_settings xhttp_stream vlessws_settings vlessws_stream trojan_settings trojan_stream vmess_settings vmess_stream ss_settings ss_stream tuic_settings mt_settings mt_stream
-    reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"reality@3xui\",\"enable\":true}],\"decryption\":\"none\",\"fallbacks\":[]}"
+    reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}],\"decryption\":\"none\",\"fallbacks\":[]}"
     reality_stream="{\"network\":\"tcp\",\"security\":\"reality\",\"realitySettings\":{\"show\":false,\"xver\":0,\"dest\":\"${reality_sni}:443\",\"target\":\"${reality_sni}:443\",\"serverNames\":[\"${reality_sni}\"],\"privateKey\":\"${rprivate}\",\"publicKey\":\"${rpub}\",\"settings\":{\"publicKey\":\"${rpub}\",\"fingerprint\":\"chrome\",\"serverName\":\"\",\"spiderX\":\"/\"},\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false,\"header\":{\"type\":\"none\"}}}"
     add_inbound "${remark_prefix}REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "3xui-installer-reality"
-    hy2_settings="{\"version\":2,\"clients\":[{\"email\":\"hy2@3xui\",\"auth\":\"${huuid}\",\"subId\":\"\",\"enable\":true}]}"
+    hy2_settings="{\"version\":2,\"clients\":[{\"email\":\"${omega_email}\",\"auth\":\"${huuid}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     hy2_stream="{\"network\":\"hysteria\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"${pub_host}\",\"minVersion\":\"1.2\",\"maxVersion\":\"1.3\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"hysteriaSettings\":{\"version\":2}}"
     add_inbound "${remark_prefix}Hysteria2" "$HY2_PORT" "hysteria" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
     # Nginx-proxied inbounds: TLS is terminated by nginx, backend must be plain (no TLS).
-    xhttp_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"xhttp@3xui\",\"enable\":true}],\"decryption\":\"none\"}"
+    xhttp_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}],\"decryption\":\"none\"}"
     xhttp_stream="{\"network\":\"xhttp\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"xhttpSettings\":{\"path\":\"${XHTTP_PATH}\",\"host\":\"\",\"headers\":{}}}"
     add_inbound "${remark_prefix}XHTTP" "2444" "vless" "127.0.0.1" "$xhttp_settings" "$xhttp_stream" "3xui-installer-xhttp"
-    vlessws_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vless-ws@3xui\",\"enable\":true}],\"decryption\":\"none\"}"
+    vlessws_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}],\"decryption\":\"none\"}"
     vlessws_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${VLESS_WS_PATH}\",\"headers\":{}}}"
     add_inbound "${remark_prefix}VLESS-WebSocket" "2445" "vless" "127.0.0.1" "$vlessws_settings" "$vlessws_stream" "3xui-installer-vless-ws"
-    trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"trojan@3xui\",\"enable\":true}],\"fallbacks\":[]}"
+    trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}],\"fallbacks\":[]}"
     trojan_stream="{\"network\":\"grpc\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"grpcSettings\":{\"serviceName\":\"${TROJAN_GRPC_SERVICE}\",\"multiMode\":false}}"
     add_inbound "${remark_prefix}Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "3xui-installer-trojan"
-    vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\",\"enable\":true}]}"
+    vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${VMESS_WS_PATH}\",\"headers\":{}}}"
     add_inbound "${remark_prefix}VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
-    ss_settings="{\"method\":\"chacha20-ietf-poly1305\",\"password\":\"${spass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"${spass}\",\"method\":\"chacha20-ietf-poly1305\",\"enable\":true}]}"
+    ss_settings="{\"method\":\"chacha20-ietf-poly1305\",\"password\":\"${spass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"${omega_email}\",\"password\":\"${spass}\",\"method\":\"chacha20-ietf-poly1305\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     ss_stream="{\"network\":\"tcp\",\"security\":\"none\"}"
     add_inbound "${remark_prefix}Shadowsocks" "$ss_port" "shadowsocks" "" "$ss_settings" "$ss_stream" "3xui-installer-ss"
     ufw allow "${ss_port}/tcp" >/dev/null 2>&1 || true
     ufw allow "${ss_port}/udp" >/dev/null 2>&1 || true
-    tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${tuuid}\",\"id\":\"\",\"password\":\"${tupass}\",\"email\":\"tuic@3xui\",\"enable\":true}]}"
+    tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${tuuid}\",\"id\":\"\",\"password\":\"${tupass}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     add_inbound "${remark_prefix}TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "3xui-installer-tuic"
     mtsecret="ee$(openssl rand -hex 16)"
-    mt_settings="{\"clients\":[{\"secret\":\"${mtsecret}\",\"email\":\"mtproto@3xui\",\"enable\":true}]}"
+    mt_settings="{\"clients\":[{\"secret\":\"${mtsecret}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     mt_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"same\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${MTPROTO_WS_PATH}\",\"headers\":{}}}"
     add_inbound "${remark_prefix}MTProto-WS" "2449" "mtproto" "127.0.0.1" "$mt_settings" "$mt_stream" "3xui-installer-mtproto"
     ufw allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
@@ -1307,15 +1313,32 @@ NGINXEOF
     [[ "$sub_path_display" == */ ]] || sub_path_display="${sub_path_display}/"
     [[ "$sub_path_display" == /* ]] || sub_path_display="/${sub_path_display}"
     sub_url="${sub_scheme}://${public_host}${sub_port_suffix}${sub_path_display}"
+    local omega_sub_url=""
+    if [[ -n "${OMEGA_SUB_ID:-}" ]]; then
+        omega_sub_url="${sub_url}${OMEGA_SUB_ID}"
+    fi
     echo -e "${C}────────────────────────────────────────────${NC}"
     echo -e "  ${C}Логин:${NC}     ${USERNAME}"
     echo -e "  ${C}Пароль:${NC}    ${PASSWORD}"
     echo -e "  ${C}Порт панели:${NC} ${PANEL_PORT}"
     echo -e "  ${C}URL панели:${NC}  ${panel_url}"
-    echo -e "  ${C}URL подписки:${NC}${sub_url}"
+    echo -e "  ${C}URL подписки (база):${NC} ${sub_url}"
+    if [[ -n "$omega_sub_url" ]]; then
+        echo -e "  ${C}Клиент:${NC}      omega (назначен на все инбаунды)"
+        echo -e "  ${C}Подписка omega:${NC} ${omega_sub_url}"
+    fi
     echo -e "  ${C}IP сервера:${NC}  ${real_ip}"
     echo -e "  ${C}Роль панели:${NC} ${PANEL_ROLE}"
     echo -e "  ${C}Protocols:${NC}   REALITY, Hysteria2, XHTTP, VLESS-WS, Trojan-gRPC, VMess-WS, Shadowsocks, TUIC, MTProto-WS"
+    if [[ -n "$omega_sub_url" ]]; then
+        echo -e "${C}────────────────────────────────────────────${NC}"
+        echo -e "  ${C}QR подписки omega:${NC}"
+        if command -v qrencode >/dev/null 2>&1; then
+            qrencode -t ANSIUTF8 -o - "$omega_sub_url" 2>/dev/null || qrencode -t UTF8 -o - "$omega_sub_url" 2>/dev/null || qrencode -o - "$omega_sub_url" 2>/dev/null || warn "Не удалось отрисовать QR-код (ссылка выше)"
+        else
+            warn "qrencode не найден, QR не выведен (используйте ссылку выше)"
+        fi
+    fi
     if [[ "${PANEL_ROLE}" == "node" ]]; then
         local tls_hint="verify"
         [[ "${SSL_MODE}" == "selfsigned" ]] && tls_hint="skip (self-signed сертификат)"
