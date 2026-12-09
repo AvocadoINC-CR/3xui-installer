@@ -867,6 +867,12 @@ configure_protocols() {
     [[ -z "$rpub" ]] && warn "Не удалось получить Reality public key (pbk)"
     sqlite3 "$XUI_DB" "CREATE TABLE IF NOT EXISTS inbounds (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER DEFAULT 1, up INTEGER DEFAULT 0, down INTEGER DEFAULT 0, total INTEGER DEFAULT 0, remark TEXT, enable INTEGER DEFAULT 1, expiry_time INTEGER DEFAULT 0, listen TEXT DEFAULT '', port INTEGER, protocol TEXT, settings TEXT, stream_settings TEXT, tag TEXT DEFAULT '', sniffing TEXT DEFAULT '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]}', allocate TEXT DEFAULT '{\"strategy\":\"always\",\"refresh\":5,\"concurrency\":3}');" 2>/dev/null || true
     sqlite3 "$XUI_DB" "DELETE FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || true
+    # Старые версии инсталлятора добавляли клиентов только в JSON inbound-настроек.
+    # В 3x-ui вкладка "Клиенты" и runtime-конфиг берут клиентов из таблиц
+    # clients/client_inbounds; на свежей установке сидер ClientsTable мог быть
+    # помечен выполненным до вставки наших инбаундов. Сбрасываем метку, чтобы
+    # следующий старт x-ui пересоздал client records/links из settings.clients.
+    sqlite3 "$XUI_DB" "DELETE FROM history_of_seeders WHERE seeder_name='ClientsTable';" 2>/dev/null || true
     add_inbound() {
         local remark="${1:-}" port="${2:-}" proto="${3:-}" listen_addr="${4:-}" settings="${5:-}" stream="${6:-}" tag="${7:-}"
         local sql_remark sql_listen sql_proto sql_settings sql_stream sql_tag
@@ -885,34 +891,34 @@ configure_protocols() {
     }
     local s_cert="${SSL_CERT:-}" s_key="${SSL_KEY:-}"
     local reality_settings reality_stream hy2_settings hy2_stream xhttp_settings xhttp_stream vlessws_settings vlessws_stream trojan_settings trojan_stream vmess_settings vmess_stream ss_settings ss_stream tuic_settings mt_settings mt_stream
-    reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"reality@3xui\"}],\"decryption\":\"none\",\"fallbacks\":[]}"
+    reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"reality@3xui\",\"enable\":true}],\"decryption\":\"none\",\"fallbacks\":[]}"
     reality_stream="{\"network\":\"tcp\",\"security\":\"reality\",\"realitySettings\":{\"show\":false,\"xver\":0,\"dest\":\"${reality_sni}:443\",\"target\":\"${reality_sni}:443\",\"serverNames\":[\"${reality_sni}\"],\"privateKey\":\"${rprivate}\",\"publicKey\":\"${rpub}\",\"settings\":{\"publicKey\":\"${rpub}\",\"fingerprint\":\"chrome\",\"serverName\":\"\",\"spiderX\":\"/\"},\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false,\"header\":{\"type\":\"none\"}}}"
     add_inbound "${remark_prefix}REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "3xui-installer-reality"
-    hy2_settings="{\"version\":2,\"clients\":[{\"email\":\"hy2@3xui\",\"auth\":\"${huuid}\",\"subId\":\"\"}]}"
+    hy2_settings="{\"version\":2,\"clients\":[{\"email\":\"hy2@3xui\",\"auth\":\"${huuid}\",\"subId\":\"\",\"enable\":true}]}"
     hy2_stream="{\"network\":\"hysteria\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"${pub_host}\",\"minVersion\":\"1.2\",\"maxVersion\":\"1.3\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"hysteriaSettings\":{\"version\":2}}"
     add_inbound "${remark_prefix}Hysteria2" "$HY2_PORT" "hysteria" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
     # Nginx-proxied inbounds: TLS is terminated by nginx, backend must be plain (no TLS).
-    xhttp_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"xhttp@3xui\"}],\"decryption\":\"none\"}"
+    xhttp_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"xhttp@3xui\",\"enable\":true}],\"decryption\":\"none\"}"
     xhttp_stream="{\"network\":\"xhttp\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"xhttpSettings\":{\"path\":\"${XHTTP_PATH}\",\"host\":\"\",\"headers\":{}}}"
     add_inbound "${remark_prefix}XHTTP" "2444" "vless" "127.0.0.1" "$xhttp_settings" "$xhttp_stream" "3xui-installer-xhttp"
-    vlessws_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vless-ws@3xui\"}],\"decryption\":\"none\"}"
+    vlessws_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vless-ws@3xui\",\"enable\":true}],\"decryption\":\"none\"}"
     vlessws_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${VLESS_WS_PATH}\",\"headers\":{}}}"
     add_inbound "${remark_prefix}VLESS-WebSocket" "2445" "vless" "127.0.0.1" "$vlessws_settings" "$vlessws_stream" "3xui-installer-vless-ws"
-    trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"trojan@3xui\"}],\"fallbacks\":[]}"
+    trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"trojan@3xui\",\"enable\":true}],\"fallbacks\":[]}"
     trojan_stream="{\"network\":\"grpc\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"grpcSettings\":{\"serviceName\":\"${TROJAN_GRPC_SERVICE}\",\"multiMode\":false}}"
     add_inbound "${remark_prefix}Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "3xui-installer-trojan"
-    vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\"}]}"
+    vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"vmess@3xui\",\"enable\":true}]}"
     vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${VMESS_WS_PATH}\",\"headers\":{}}}"
     add_inbound "${remark_prefix}VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
-    ss_settings="{\"method\":\"chacha20-ietf-poly1305\",\"password\":\"${spass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"${spass}\",\"method\":\"chacha20-ietf-poly1305\"}]}"
+    ss_settings="{\"method\":\"chacha20-ietf-poly1305\",\"password\":\"${spass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"ss@3xui\",\"password\":\"${spass}\",\"method\":\"chacha20-ietf-poly1305\",\"enable\":true}]}"
     ss_stream="{\"network\":\"tcp\",\"security\":\"none\"}"
     add_inbound "${remark_prefix}Shadowsocks" "$ss_port" "shadowsocks" "" "$ss_settings" "$ss_stream" "3xui-installer-ss"
     ufw allow "${ss_port}/tcp" >/dev/null 2>&1 || true
     ufw allow "${ss_port}/udp" >/dev/null 2>&1 || true
-    tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${tuuid}\",\"id\":\"\",\"password\":\"${tupass}\",\"email\":\"tuic@3xui\"}]}"
+    tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${tuuid}\",\"id\":\"\",\"password\":\"${tupass}\",\"email\":\"tuic@3xui\",\"enable\":true}]}"
     add_inbound "${remark_prefix}TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "3xui-installer-tuic"
     mtsecret="ee$(openssl rand -hex 16)"
-    mt_settings="{\"users\":[{\"secret\":\"${mtsecret}\",\"email\":\"mtproto@3xui\"}]}"
+    mt_settings="{\"clients\":[{\"secret\":\"${mtsecret}\",\"email\":\"mtproto@3xui\",\"enable\":true}]}"
     mt_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"same\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${MTPROTO_WS_PATH}\",\"headers\":{}}}"
     add_inbound "${remark_prefix}MTProto-WS" "2449" "mtproto" "127.0.0.1" "$mt_settings" "$mt_stream" "3xui-installer-mtproto"
     ufw allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
@@ -986,22 +992,65 @@ configure_routing_block_ads() {
     fi
     systemctl stop x-ui >/dev/null 2>&1 || true
     sleep 1
-    python3 - "$XUI_DB" >>"$LOG" 2>&1 <<'PY'
+    local py_out rc
+    py_out=$(python3 - "$XUI_DB" 2>&1 <<'PY'
 import json, sqlite3, sys
 
 db = sys.argv[1]
+DEFAULT = {
+  "log": {"access": "none", "dnsLog": False, "error": "", "loglevel": "warning", "maskAddress": ""},
+  "api": {"tag": "api", "services": ["HandlerService", "LoggerService", "StatsService", "RoutingService"]},
+  "inbounds": [{"tag": "api", "listen": "127.0.0.1", "port": 62789, "protocol": "tunnel", "settings": {"rewriteAddress": "127.0.0.1"}}],
+  "outbounds": [
+    {"tag": "direct", "protocol": "freedom", "settings": {"finalRules": [{"action": "block", "ip": ["geoip:private"]}, {"action": "allow"}]}},
+    {"tag": "blocked", "protocol": "blackhole", "settings": {}}
+  ],
+  "policy": {"levels": {"0": {"statsUserDownlink": True, "statsUserUplink": True}}, "system": {"statsInboundDownlink": True, "statsInboundUplink": True, "statsOutboundDownlink": False, "statsOutboundUplink": False}},
+  "routing": {"domainStrategy": "AsIs", "rules": [
+    {"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
+    {"type": "field", "outboundTag": "blocked", "ip": ["geoip:private"]},
+    {"type": "field", "outboundTag": "blocked", "protocol": ["bittorrent"]}
+  ]},
+  "stats": {},
+  "metrics": {"listen": "127.0.0.1:11111", "tag": "metrics_out"}
+}
+
+def unwrap(v):
+    for _ in range(8):
+        if isinstance(v, str):
+            v = json.loads(v)
+        if not isinstance(v, dict):
+            return v
+        inner = v.get("xraySetting")
+        if inner is None:
+            return v
+        # Real config has these keys; wrapped payload does not.
+        if any(k in v for k in ("inbounds", "outbounds", "routing", "api", "dns", "log", "policy", "stats")):
+            return v
+        v = inner
+    return v
+
 con = sqlite3.connect(db)
 cur = con.cursor()
 cur.execute("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, value TEXT)")
 cur.execute("SELECT value FROM settings WHERE key='xrayTemplateConfig' LIMIT 1")
 row = cur.fetchone()
-if not row or not row[0]:
-    print("NO_XRAY_TEMPLATE")
-    raise SystemExit(0)
+raw = row[0] if row and row[0] else None
+source = "default"
+cfg = None
+if raw:
+    try:
+        cfg = unwrap(json.loads(raw))
+        if isinstance(cfg, dict):
+            source = "existing"
+        else:
+            cfg = None
+    except Exception:
+        cfg = None
+if not isinstance(cfg, dict):
+    cfg = json.loads(json.dumps(DEFAULT))
+    source = "default"
 
-cfg = json.loads(row[0])
-
-# Ensure outbounds exist and include blocked/direct tags.
 outbounds = cfg.setdefault("outbounds", [])
 if not isinstance(outbounds, list):
     outbounds = []
@@ -1024,16 +1073,11 @@ if not isinstance(rules, list):
     rules = []
     routing["rules"] = rules
 
-new_rule = {
-    "type": "field",
-    "domain": ["geosite:category-ads-all"],
-    "outboundTag": "blocked"
-}
+new_rule = {"type": "field", "domain": ["geosite:category-ads-all"], "outboundTag": "blocked"}
 
 def is_ads_block_rule(r):
     return isinstance(r, dict) and r.get("outboundTag") == "blocked" and "geosite:category-ads-all" in (r.get("domain") or [])
 
-# Remove duplicates of the same rule.
 rules = [r for r in rules if not is_ads_block_rule(r)]
 
 # Insert above geoip:private / bittorrent rules, but keep API rule at top if present.
@@ -1059,13 +1103,27 @@ cur.execute("UPDATE settings SET value=? WHERE key='xrayTemplateConfig'", (val,)
 if cur.rowcount == 0:
     cur.execute("INSERT INTO settings (key,value) VALUES ('xrayTemplateConfig', ?)", (val,))
 con.commit()
-print("OK")
+
+# Verify the rule is actually present after write.
+cur.execute("SELECT value FROM settings WHERE key='xrayTemplateConfig' LIMIT 1")
+row = cur.fetchone()
+ok = False
+if row and row[0]:
+    try:
+        v = unwrap(json.loads(row[0]))
+        rs = ((v or {}).get("routing") or {}).get("rules") or []
+        ok = any(is_ads_block_rule(r) for r in rs)
+    except Exception:
+        ok = False
+print(("OK" if ok else "MISS") + ":" + source)
+sys.exit(0 if ok else 2)
 PY
-    local rc=$?
+    )
+    rc=$?
     if [[ $rc -eq 0 ]]; then
-        info "Правило маршрутизации добавлено: Block Ads (geosite:category-ads-all -> blocked)"
+        info "Правило маршрутизации добавлено: Block Ads (geosite:category-ads-all -> blocked) [${py_out}]"
     else
-        warn "Не удалось добавить правило блокировки рекламы (см. $LOG)"
+        warn "Не удалось добавить правило блокировки рекламы (${py_out:-rc=$rc}, см. $LOG)"
     fi
 }
 
