@@ -848,8 +848,6 @@ configure_protocols() {
     MTPROTO_WS_PATH="/$(openssl rand -hex 5)"
 
     local vuuid; vuuid=$(gen_uuid)
-    local huuid; huuid=$(gen_uuid)
-    local tuuid; tuuid=$(gen_uuid)
     local omega_pass; omega_pass=$(gen_pass 16)
     local tpass="$omega_pass"
     local spass="$omega_pass"
@@ -900,7 +898,7 @@ configure_protocols() {
     reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}],\"decryption\":\"none\",\"fallbacks\":[]}"
     reality_stream="{\"network\":\"tcp\",\"security\":\"reality\",\"realitySettings\":{\"show\":false,\"xver\":0,\"dest\":\"${reality_sni}:443\",\"target\":\"${reality_sni}:443\",\"serverNames\":[\"${reality_sni}\"],\"privateKey\":\"${rprivate}\",\"publicKey\":\"${rpub}\",\"settings\":{\"publicKey\":\"${rpub}\",\"fingerprint\":\"chrome\",\"serverName\":\"\",\"spiderX\":\"/\"},\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false,\"header\":{\"type\":\"none\"}}}"
     add_inbound "${remark_prefix}REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "3xui-installer-reality"
-    hy2_settings="{\"version\":2,\"clients\":[{\"email\":\"${omega_email}\",\"auth\":\"${huuid}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
+    hy2_settings="{\"version\":2,\"clients\":[{\"email\":\"${omega_email}\",\"auth\":\"${omega_pass}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     hy2_stream="{\"network\":\"hysteria\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"${pub_host}\",\"minVersion\":\"1.2\",\"maxVersion\":\"1.3\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"hysteriaSettings\":{\"version\":2}}"
     add_inbound "${remark_prefix}Hysteria2" "$HY2_PORT" "hysteria" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
     # Nginx-proxied inbounds: TLS is terminated by nginx, backend must be plain (no TLS).
@@ -921,7 +919,7 @@ configure_protocols() {
     add_inbound "${remark_prefix}Shadowsocks" "$ss_port" "shadowsocks" "" "$ss_settings" "$ss_stream" "3xui-installer-ss"
     ufw allow "${ss_port}/tcp" >/dev/null 2>&1 || true
     ufw allow "${ss_port}/udp" >/dev/null 2>&1 || true
-    tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${tuuid}\",\"id\":\"\",\"password\":\"${tupass}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
+    tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${vuuid}\",\"id\":\"\",\"password\":\"${omega_pass}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     add_inbound "${remark_prefix}TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "3xui-installer-tuic"
     mtsecret="ee$(openssl rand -hex 16)"
     mt_settings="{\"clients\":[{\"secret\":\"${mtsecret}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
