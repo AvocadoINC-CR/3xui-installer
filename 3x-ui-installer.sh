@@ -9,16 +9,43 @@ C='\033[0;36m'; M='\033[0;35m'; D='\033[2m'; NC='\033[0m'
 show_start() {
     clear
     echo -e "${C}
- ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω
- ω                                               ω
- ω   OMEGA 3x-ui universal v3.12.0               ω
- ω   Автоматическая установка с 9 протоколами    ω
- ω                                               ω
- ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω ω
+ ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ?
+ ?                                               ?
+ ?   OMEGA 3x-ui universal v3.12.0               ?
+ ?   3x-ui + OlConnect_manager (olcRTC)          ?
+ ?   Автоматическая установка с 9 протоколами    ?
+ ?                                               ?
+ ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ?
   ${NC}"
     echo ""
     echo -e "${G}Начинаем установку...${NC}"
     echo ""
+}
+
+# Выбор состава установки. Поддерживается переменная INSTALL_MODE,
+# интерактивный ввод и AUTO_ANSWERS (первый ответ в общей очереди).
+choose_install_mode() {
+    local preset choice
+    preset=$(echo "${INSTALL_MODE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    case "$preset" in
+        1|3xui|xui|ui)          INSTALL_MODE="3xui";   INSTALL_3XUI=1; INSTALL_OLCRTC=0; info "Режим установки: ${INSTALL_MODE}"; return 0 ;;
+        2|both|all|3xui+olcrtc) INSTALL_MODE="both";  INSTALL_3XUI=1; INSTALL_OLCRTC=1; info "Режим установки: ${INSTALL_MODE}"; return 0 ;;
+        3|olcrtc|olc|olconnect) INSTALL_MODE="olcrtc"; INSTALL_3XUI=0; INSTALL_OLCRTC=1; info "Режим установки: ${INSTALL_MODE}"; return 0 ;;
+    esac
+
+    echo -e "${C}Что установить?${NC}"
+    echo "  1) 3x-ui [по умолчанию]"
+    echo "  2) 3x-ui + OlConnect_manager (olcRTC)"
+    echo "  3) только OlConnect_manager (olcRTC)"
+    choice=$(ask "Выбор [1/2/3, по умолчанию 1]: " "1")
+    choice=$(echo "$choice" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    case "$choice" in
+        1|3xui|xui|ui)           INSTALL_MODE="3xui";   INSTALL_3XUI=1; INSTALL_OLCRTC=0 ;;
+        2|both|all|3xui+olcrtc)  INSTALL_MODE="both";  INSTALL_3XUI=1; INSTALL_OLCRTC=1 ;;
+        3|olcrtc|olc|olconnect)  INSTALL_MODE="olcrtc"; INSTALL_3XUI=0; INSTALL_OLCRTC=1 ;;
+        *)                       INSTALL_MODE="3xui";   INSTALL_3XUI=1; INSTALL_OLCRTC=0 ;;
+    esac
+    info "Режим установки: ${INSTALL_MODE}"
 }
 
 
@@ -58,6 +85,14 @@ WBP=""
 # Роль панели: master (основная) или node (узел для подключения к другой панели)
 PANEL_ROLE="master"
 NODE_API_TOKEN=""
+
+# Что устанавливать: 3xui | both | olcrtc (можно задать переменной окружения)
+INSTALL_MODE="${INSTALL_MODE:-}"
+INSTALL_3XUI=1
+INSTALL_OLCRTC=0
+OLCRTC_SETUP_URL="https://raw.githubusercontent.com/Oleglog/OlConnect_manager/master/server-install/olcrtc-setup.sh"
+OLCRTC_ADMIN_PORT_DETECTED=""
+OLCRTC_SUB_PORT_DETECTED=""
 
 pub_host=""
 
@@ -257,7 +292,111 @@ ANSWERS
     systemctl stop x-ui >/dev/null 2>&1 || true
 }
 
-# ── 3. Настройка панели ────────────────────────────────────────────────────
+# Установка OlConnect_manager (olcRTC) рядом с 3x-ui. Официальный установщик
+# проекта получает ответы неинтерактивно; olcRTC слушает собственный admin UI
+# порт (8443/9443/...) и подписку на 127.0.0.1, поэтому не конфликтует с
+# nginx/панелью 3x-ui и их портами.
+install_olcrtc() {
+    stage "Установка OlConnect_manager (olcRTC)"
+    local setup_file
+    setup_file=$(mktemp /tmp/olcrtc-setup.XXXXXX.sh) || { err "Не удалось создать temp-файл"; return 1; }
+    if ! curl -fsSL "$OLCRTC_SETUP_URL" -o "$setup_file" >>"$LOG" 2>&1; then
+        err "Не удалось скачать установщик olcRTC: $OLCRTC_SETUP_URL"
+        rm -f "$setup_file" >/dev/null 2>&1 || true
+        return 1
+    fi
+    chmod +x "$setup_file"
+    # Upstream installer reads from /dev/tty when stdin is not a TTY. Patch its
+    # helper so piped/heredoc answers work in non-interactive runs as well.
+    sed -i 's|if \[ -t 0 \]; then read "\$@"; else read "\$@" < /dev/tty; fi|if [ -n "${OLCRTC_NONINTERACTIVE:-}" ]; then read "\$@"; elif [ -t 0 ]; then read "\$@"; else read "\$@" < /dev/tty; fi|' "$setup_file"
+
+    local carrier transport name room_id
+    carrier=$(ask "Carrier olcRTC [jitsi/telemost/wbstream] (jitsi): " "jitsi")
+    case "$carrier" in
+        telemost|wbstream|jitsi) ;;
+        *) carrier="jitsi" ;;
+    esac
+    transport=$(ask "Transport olcRTC [vp8channel/datachannel/seichannel] (vp8channel): " "vp8channel")
+    case "$transport" in
+        vp8channel|datachannel|seichannel) ;;
+        *) transport="vp8channel" ;;
+    esac
+    name=$(ask "Имя соединения olcRTC [olcrtc]: " "olcrtc")
+    [[ -z "$name" ]] && name="olcrtc"
+    room_id=$(ask "Room ID olcRTC (пусто = авто): " "")
+    if [[ "$carrier" == "wbstream" && -z "$room_id" ]]; then
+        local tries=0
+        while [[ -z "$room_id" && "$tries" -lt 3 ]]; do
+            room_id=$(ask "WB Stream Room ID обязателен: " "")
+            tries=$((tries+1))
+        done
+        if [[ -z "$room_id" ]]; then
+            err "Для carrier=wbstream нужен Room ID. Установка olcRTC прервана."
+            rm -f "$setup_file" >/dev/null 2>&1 || true
+            return 1
+        fi
+    fi
+
+    if [[ -n "$room_id" ]]; then
+        OLCRTC_NONINTERACTIVE=1 bash "$setup_file" --carrier "$carrier" --transport "$transport" \
+            --name "$name" --id "$room_id" <<'ANSWERS' >>"$LOG" 2>&1
+y
+ANSWERS
+    else
+        OLCRTC_NONINTERACTIVE=1 bash "$setup_file" --carrier "$carrier" --transport "$transport" \
+            --name "$name" <<'ANSWERS' >>"$LOG" 2>&1
+y
+ANSWERS
+    fi
+    local rc=$?
+    rm -f "$setup_file" >/dev/null 2>&1 || true
+    if [[ $rc -ne 0 ]]; then
+        warn "Установщик olcRTC завершился с ошибкой (rc=$rc). Лог: $LOG"
+        return 1
+    fi
+    if [[ -f /etc/olcrtc/admin.env ]]; then
+        OLCRTC_ADMIN_PORT_DETECTED=$(grep -E '^OLCRTC_ADMIN_PORT=' /etc/olcrtc/admin.env 2>/dev/null | cut -d= -f2- | tr -dc '0-9')
+        OLCRTC_SUB_PORT_DETECTED=$(grep -E '^OLCRTC_SUB_PORT=' /etc/olcrtc/admin.env 2>/dev/null | cut -d= -f2- | tr -dc '0-9')
+    fi
+    if [[ -z "$OLCRTC_SUB_PORT_DETECTED" && -f /etc/olcrtc/env ]]; then
+        OLCRTC_SUB_PORT_DETECTED=$(grep -E '^OLCRTC_SUB_PORT=' /etc/olcrtc/env 2>/dev/null | cut -d= -f2- | tr -dc '0-9')
+    fi
+    if ufw status 2>/dev/null | grep -q '^Status: active'; then
+        ufw allow "${OLCRTC_ADMIN_PORT_DETECTED:-8443}/tcp" >/dev/null 2>&1 || true
+        ufw allow "${OLCRTC_SUB_PORT_DETECTED:-2096}/tcp" >/dev/null 2>&1 || true
+    fi
+    if [[ -f /usr/local/bin/olcrtc ]]; then
+        info "OlConnect_manager (olcRTC) установлен"
+    else
+        err "olcRTC не установлен. Лог: $LOG"
+        return 1
+    fi
+}
+
+uninstall_olcrtc() {
+    local setup_file adm_port sub_port
+    adm_port=""; sub_port=""
+    if [[ -f /etc/olcrtc/admin.env ]]; then
+        adm_port=$(grep -E '^OLCRTC_ADMIN_PORT=' /etc/olcrtc/admin.env 2>/dev/null | cut -d= -f2- | tr -dc '0-9')
+        sub_port=$(grep -E '^OLCRTC_SUB_PORT=' /etc/olcrtc/admin.env 2>/dev/null | cut -d= -f2- | tr -dc '0-9')
+    fi
+    setup_file=$(mktemp /tmp/olcrtc-uninstall.XXXXXX.sh) || return 0
+    if curl -fsSL "$OLCRTC_SETUP_URL" -o "$setup_file" >>"$LOG" 2>&1; then
+        bash "$setup_file" --uninstall >>"$LOG" 2>&1 || true
+    fi
+    rm -f "$setup_file" >/dev/null 2>&1 || true
+    rm -rf /etc/olcrtc /var/lib/olcrtc >/dev/null 2>&1 || true
+    rm -f /usr/local/bin/olcrtc /usr/local/bin/olcrtc-admin /usr/local/bin/olcrtc-launcher /usr/local/bin/openflux >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/olcrtc-*.service >/dev/null 2>&1 || true
+    [[ -n "$adm_port" ]] && ufw delete allow "${adm_port}/tcp" >/dev/null 2>&1 || true
+    [[ -n "$sub_port" ]] && ufw delete allow "${sub_port}/tcp" >/dev/null 2>&1 || true
+    ufw delete allow 8443/tcp >/dev/null 2>&1 || true
+    ufw delete allow 2096/tcp >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    echo "OlConnect_manager (olcRTC) удалён."
+}
+
+#── 3. Настройка панели ────────────────────────────────────────────────────
 setup_panel() {
     stage "Настройка панели"
     mkdir -p /etc/x-ui
@@ -267,8 +406,12 @@ setup_panel() {
         local k="$1" v="$2"
         sqlite3 "$DB" "INSERT INTO settings (key,value) SELECT '$k','$v' WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='$k'); UPDATE settings SET value='$v' WHERE key='$k';"
     }
-    PANEL_PORT=$(ask "Порт панели [2096]: " "2096")
-    [[ "$PANEL_PORT" =~ ^[0-9]+$ ]] || PANEL_PORT="2096"
+    local panel_default="2096"
+    # olcRTC uses 2096 as its subscription port. When installing both products,
+    # shift 3x-ui panel off that port to avoid a startup collision.
+    [[ "$INSTALL_OLCRTC" -eq 1 ]] && panel_default="2098"
+    PANEL_PORT=$(ask "Порт панели [${panel_default}]: " "$panel_default")
+    [[ "$PANEL_PORT" =~ ^[0-9]+$ ]] || PANEL_PORT="$panel_default"
     WBP=$(ask "WebBasePath панели [random]: " "")
     if [[ -z "$WBP" ]]; then
         WBP=$(tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 18)
@@ -282,7 +425,7 @@ setup_panel() {
     upsert_setting webCertFile ""
     upsert_setting webKeyFile ""
     upsert_setting subEnable "true"
-    upsert_setting subPort "2097"
+    upsert_setting subPort "$SUB_PORT"
     upsert_setting subPath "/sub/"
     upsert_setting subListen "127.0.0.1"
     upsert_setting subDomain ""
@@ -822,7 +965,7 @@ configure_protocols() {
     info "REALITY SNI: ${reality_sni}"
 
     # Pick ports safely (avoid collisions with panel/nginx/sub and already-used ports)
-    local reserved_ports="80,443,${PANEL_PORT:-2096},${SUB_PORT:-2097},${NGINX_PORT:-443},2444,2445,2446,2447,2448,2449"
+    local reserved_ports="80,443,${PANEL_PORT:-2096},${SUB_PORT:-2097},${NGINX_PORT:-443},2444,2445,2446,2447,2448,2449,8443,9443,8080,3000,4443,2096,2097,2099,3096,3097,3099,4096,4097"
     REALITY_PORT=$(pick_free_port "${reserved_ports},${HY2_PORT:-2443},${TUIC_PORT:-4430}") || REALITY_PORT=$(shuf -i 10000-60000 -n 1)
     reserved_ports="${reserved_ports},${REALITY_PORT}"
 
@@ -1226,6 +1369,7 @@ configure_panel_role() {
 
 # ── 9. Финальная настройка и вывод ─────────────────────────────────────────
 write_nginx_and_display() {
+    [[ "$INSTALL_3XUI" -eq 0 ]] && return 0
     stage "Финальная настройка Nginx"
     local wbp_clean="/${WBP}/"
     wbp_clean=$(echo "$wbp_clean" | sed 's#//*#/#g')
@@ -1357,8 +1501,31 @@ NGINXEOF
     echo -e "${C}────────────────────────────────────────────${NC}"
     echo -e "${Y}Важно:${NC} смените пароль SSH, если используете парольную аутентификацию."
     echo ""
-    echo -e "${C}Нажмите Enter для выхода...${NC}"
-    read -r
+}
+
+show_olcrtc_summary() {
+    [[ "$INSTALL_OLCRTC" -eq 1 ]] || return 0
+    local pub ip admin_user admin_pass
+    ip=$(get_ip)
+    pub="${domain:-$ip}"
+    if [[ -f /etc/olcrtc/admin.env ]]; then
+        admin_user=$(grep -E '^OLCRTC_ADMIN_USER=' /etc/olcrtc/admin.env 2>/dev/null | cut -d= -f2-)
+        admin_pass=$(grep -E '^OLCRTC_ADMIN_PASS=' /etc/olcrtc/admin.env 2>/dev/null | cut -d= -f2-)
+    fi
+    echo -e "${C}============================================${NC}"
+    echo -e "  ${G}OlConnect_manager (olcRTC) установлен${NC}"
+    if [[ -n "${OLCRTC_ADMIN_PORT_DETECTED:-}" ]]; then
+        echo -e "  ${C}Admin UI:${NC}   https://${pub}:${OLCRTC_ADMIN_PORT_DETECTED}"
+    else
+        echo -e "  ${C}Admin UI:${NC}   проверьте /etc/olcrtc/admin.env (порт 8443/9443/...)"
+    fi
+    echo -e "  ${C}Пользователь:${NC} ${admin_user:-admin}"
+    echo -e "  ${C}Пароль:${NC}      ${admin_pass:-admin}"
+    if [[ -n "${OLCRTC_SUB_PORT_DETECTED:-}" ]]; then
+        echo -e "  ${C}Подписка:${NC}   https://${pub}:${OLCRTC_SUB_PORT_DETECTED}/sub/ (внутренний сервис olcRTC)"
+    fi
+    echo -e "  ${Y}Сервисы:${NC}    olcrtc-server.service, olcrtc-admin.service"
+    echo -e "${C}============================================${NC}"
 }
 
 # ── Main ───────────────────────────────────────────────────────────────────
@@ -1404,13 +1571,16 @@ main() {
         ufw delete allow 443/tcp >/dev/null 2>&1 || true
         rm -f /tmp/3xui_* /var/log/3xui-installer.log >/dev/null 2>&1 || true
         rm -f "$INSTALLER_PATH" "${INSTALLER_PATH}.sh" /usr/local/bin/3xui-installer /usr/local/bin/3xui-installer.sh >/dev/null 2>&1 || true
-        echo "3x-ui полностью удалён."
+        echo "Удаление завершено (3x-ui / olcRTC)."
         exit 0
     fi
     show_start
     check_root
     info "IP сервера: $(get_ip)"
     real_ip=$(get_ip)
+    choose_install_mode
+
+    if [[ "$INSTALL_3XUI" -eq 1 ]]; then
     # Роль панели: спрашиваем сразу, до установки (влияет на создание API-токена ниже)
     local role_in
     role_in=$(ask "Эта панель будет основной (master) или узлом (node) другой панели? [master]: " "master")
@@ -1420,16 +1590,26 @@ main() {
         *) PANEL_ROLE="master" ;;
     esac
     info "Роль панели: ${PANEL_ROLE}"
+    else
+        PANEL_ROLE="master"
+        info "Роль панели не запрашивается (устанавливается только olcRTC)"
+    fi
+
     install_base
-    install_3xui || exit 1
-    setup_panel
-    configure_nginx
-    setup_ssl
-    configure_protocols
-    configure_routing_block_ads
-    configure_subscription
-    install_fail2ban
-    configure_panel_role
+    if [[ "$INSTALL_3XUI" -eq 1 ]]; then
+        install_3xui || exit 1
+        setup_panel
+        configure_nginx
+        setup_ssl
+        configure_protocols
+        configure_routing_block_ads
+        configure_subscription
+        install_fail2ban
+        configure_panel_role
+    fi
+    if [[ "$INSTALL_OLCRTC" -eq 1 ]]; then
+        install_olcrtc || exit 1
+    fi
     save_installer() {
         local target="/usr/local/bin/3xui-installer"
         local target_sh="/usr/local/bin/3xui-installer.sh"
@@ -1460,5 +1640,8 @@ CMD
     }
     save_installer
     write_nginx_and_display
+    show_olcrtc_summary
+    echo -e "${C}Нажмите Enter для выхода...${NC}"
+    read -r || true
 }
 main "$@"
