@@ -12,8 +12,8 @@ show_start() {
  ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ?
  ?                                               ?
  ?   OMEGA 3x-ui universal v3.12.0               ?
- ?   3x-ui + OlConnect_manager (olcRTC)          ?
- ?   Автоматическая установка с 9 протоколами    ?
+ ?   3x-ui + olcRTC + MTProto (MEKO)             ?
+ ?   Автоматическая установка с 8 протоколами    ?
  ?                                               ?
  ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ?
   ${NC}"
@@ -22,50 +22,78 @@ show_start() {
     echo ""
 }
 
-# Выбор состава установки. Поддерживается переменная INSTALL_MODE,
-# интерактивный ввод и AUTO_ANSWERS (первый ответ в общей очереди).
-choose_install_mode() {
-    local preset choice
-    preset=$(echo "${INSTALL_MODE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
-    case "$preset" in
-        1|3xui|xui|ui)          INSTALL_MODE="3xui";   INSTALL_3XUI=1; INSTALL_OLCRTC=0; info "Режим установки: ${INSTALL_MODE}"; return 0 ;;
-        2|both|all|3xui+olcrtc) INSTALL_MODE="both";  INSTALL_3XUI=1; INSTALL_OLCRTC=1; info "Режим установки: ${INSTALL_MODE}"; return 0 ;;
-        3|olcrtc|olc|olconnect) INSTALL_MODE="olcrtc"; INSTALL_3XUI=0; INSTALL_OLCRTC=1; info "Режим установки: ${INSTALL_MODE}"; return 0 ;;
-    esac
-
-    echo -e "${C}Что установить?${NC}"
-    echo "  1) 3x-ui [по умолчанию]"
-    echo "  2) 3x-ui + OlConnect_manager (olcRTC)"
-    echo "  3) только OlConnect_manager (olcRTC)"
-    choice=$(ask "Выбор [1/2/3, по умолчанию 1]: " "1")
-    choice=$(echo "$choice" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
-    case "$choice" in
-        1|3xui|xui|ui)           INSTALL_MODE="3xui";   INSTALL_3XUI=1; INSTALL_OLCRTC=0 ;;
-        2|both|all|3xui+olcrtc)  INSTALL_MODE="both";  INSTALL_3XUI=1; INSTALL_OLCRTC=1 ;;
-        3|olcrtc|olc|olconnect)  INSTALL_MODE="olcrtc"; INSTALL_3XUI=0; INSTALL_OLCRTC=1 ;;
-        *)                       INSTALL_MODE="3xui";   INSTALL_3XUI=1; INSTALL_OLCRTC=0 ;;
-    esac
-    info "Режим установки: ${INSTALL_MODE}"
+# Выбор состава установки: все возможные комбинации из 3x-ui, olcRTC и MTProto (MEKO).
+# Поддерживаются переменные окружения INSTALL_3XUI / INSTALL_OLCRTC / INSTALL_MTPROTO,
+# legacy INSTALL_MODE и AUTO_ANSWERS (первый ответ очереди).
+apply_install_flags() {
+    INSTALL_3XUI="$1"; INSTALL_OLCRTC="$2"; INSTALL_MTPROTO="$3"
+    local label=""
+    [[ "$INSTALL_3XUI" -eq 1 ]] && label+="3x-ui"
+    [[ "$INSTALL_OLCRTC" -eq 1 ]] && label+="${label:+ + }olcRTC"
+    [[ "$INSTALL_MTPROTO" -eq 1 ]] && label+="${label:+ + }MTProto (MEKO)"
+    [[ -z "$label" ]] && label="ничего"
+    INSTALL_MODE="$label"
+    info "Выбран состав установки: ${label}"
 }
 
-# Отдельный MTProto ставится только по желанию: он не входит в подписку 3x-ui.
-choose_mtproto_option() {
-    local ans
-    ans="${INSTALL_MTPROTO:-}"
-    case "$(echo "$ans" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
-        1|y|yes|да|д|true|on)
-            INSTALL_MTPROTO=1
-            info "MTProto (MEKO / telemt): будет установлен отдельно"
-            return 0 ;;
-        0|n|no|нет|н|false|off)
-            INSTALL_MTPROTO=0
-            return 0 ;;
+parse_install_choice() {
+    local c
+    c=$(echo "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    case "$c" in
+        1|3xui|xui|ui)                          apply_install_flags 1 0 0 ;;
+        2|3xui+meko|3xui+mtproto)               apply_install_flags 1 0 1 ;;
+        3|both|3xui+olcrtc)                     apply_install_flags 1 1 0 ;;
+        4|all|both+meko|3xui+olcrtc+meko|3xui+olcrtc+mtproto)
+                                                apply_install_flags 1 1 1 ;;
+        5|olcrtc|olc|olconnect)                 apply_install_flags 0 1 0 ;;
+        6|olcrtc+meko|olcrtc+mtproto)           apply_install_flags 0 1 1 ;;
+        7|meko|mtproto)                         apply_install_flags 0 0 1 ;;
+        0|none|exit|quit)                       info "Установка отменена"; exit 0 ;;
+        *) return 1 ;;
     esac
-    ans=$(ask "Установить MTProto отдельно через MEKO (telemt + WEB + фикс v3)? [y/N]: " "n")
-    case "$(echo "$ans" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
-        1|y|yes|да|д) INSTALL_MTPROTO=1 ;;
-        *)            INSTALL_MTPROTO=0 ;;
-    esac
+}
+
+choose_install_mode() {
+    local ans norm has_env=0
+    if [[ -n "${INSTALL_3XUI+x}" || -n "${INSTALL_OLCRTC+x}" || -n "${INSTALL_MTPROTO+x}" ]]; then
+        has_env=1
+        INSTALL_3XUI="${INSTALL_3XUI:-0}"
+        INSTALL_OLCRTC="${INSTALL_OLCRTC:-0}"
+        INSTALL_MTPROTO="${INSTALL_MTPROTO:-0}"
+        case "$(echo "$INSTALL_3XUI" | tr '[:upper:]' '[:lower:]')" in 1|y|yes|true|on) INSTALL_3XUI=1 ;; *) INSTALL_3XUI=0 ;; esac
+        case "$(echo "$INSTALL_OLCRTC" | tr '[:upper:]' '[:lower:]')" in 1|y|yes|true|on) INSTALL_OLCRTC=1 ;; *) INSTALL_OLCRTC=0 ;; esac
+        case "$(echo "$INSTALL_MTPROTO" | tr '[:upper:]' '[:lower:]')" in 1|y|yes|true|on) INSTALL_MTPROTO=1 ;; *) INSTALL_MTPROTO=0 ;; esac
+        apply_install_flags "$INSTALL_3XUI" "$INSTALL_OLCRTC" "$INSTALL_MTPROTO"
+        return 0
+    fi
+    norm=$(echo "${INSTALL_MODE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    if [[ -n "$norm" ]] && parse_install_choice "$norm"; then
+        return 0
+    fi
+
+    echo -e "${C}Что установить? (доступны все комбинации компонентов)${NC}"
+    echo "  1) 3x-ui"
+    echo "  2) 3x-ui + MTProto (MEKO)"
+    echo "  3) 3x-ui + OlConnect_manager (olcRTC)"
+    echo "  4) 3x-ui + OlConnect_manager (olcRTC) + MTProto (MEKO)"
+    echo "  5) только OlConnect_manager (olcRTC)"
+    echo "  6) OlConnect_manager (olcRTC) + MTProto (MEKO)"
+    echo "  7) только MTProto (MEKO)"
+    echo "  0) отмена"
+    ans=$(ask "Выбор [1-7, по умолчанию 1]: " "1")
+    until parse_install_choice "$ans"; do
+        warn "Неизвестный выбор: ${ans}"
+        ans=$(ask "Выбор [1-7, по умолчанию 1]: " "1")
+    done
+}
+
+# Единый план зарезервированных портов: компоненты не смогут занять порт друг друга.
+RESERVED_PORTS="80,443,2096,2097,2098,2099,3096,3097,3099,4096,4097,18080,2443,4430,2444,2445,2446,2447,2448,8080,3000,4443,8443,9443"
+reserve_port_plan() {
+    local extra="${1:-}"
+    [[ -n "$extra" ]] && RESERVED_PORTS="${RESERVED_PORTS},${extra}"
+    echo -e "${C}Зарезервированные порты:${NC} ${RESERVED_PORTS}"
+    echo -e "${D}  3x-ui Nginx: 80/443 | панель: 2096/2098 | подписка: 2097 | olcRTC Admin: 8443 | MTProto MEKO: 9443 | WEB backend: 18080${NC}"
 }
 
 
@@ -164,9 +192,9 @@ check_root() { [[ $EUID -eq 0 ]] || { err "Нужен root! Запустите �
 ask() {
     local prompt="$1" default="${2:-}" var=""
     if [[ -n "${AUTO_ANSWERS+x}" ]]; then
-        var="${AUTO_ANSWERS%%$'\\n'*}"
-        if [[ "$AUTO_ANSWERS" == *$'\\n'* ]]; then
-            AUTO_ANSWERS="${AUTO_ANSWERS#*$'\\n'}"
+        var="${AUTO_ANSWERS%%$'\n'*}"
+        if [[ "$AUTO_ANSWERS" == *$'\n'* ]]; then
+            AUTO_ANSWERS="${AUTO_ANSWERS#*$'\n'}"
         else
             AUTO_ANSWERS=""
         fi
@@ -343,6 +371,10 @@ install_olcrtc() {
     # Upstream installer reads from /dev/tty when stdin is not a TTY. Patch its
     # helper so piped/heredoc answers work in non-interactive runs as well.
     sed -i 's|if \[ -t 0 \]; then read "\$@"; else read "\$@" < /dev/tty; fi|if [ -n "${OLCRTC_NONINTERACTIVE:-}" ]; then read "\$@"; elif [ -t 0 ]; then read "\$@"; else read "\$@" < /dev/tty; fi|' "$setup_file"
+    # Если выбран MTProto MEKO, не отдаём ему порт 9443 по умолчанию.
+    if [[ "$INSTALL_MTPROTO" -eq 1 ]]; then
+        sed -i 's/for p in 9443 8080 3000 4443;/for p in 19443 8080 3000 4443;/' "$setup_file"
+    fi
 
     local carrier transport name room_id
     carrier=$(ask "Carrier olcRTC [jitsi/telemost/wbstream] (jitsi): " "jitsi")
@@ -430,7 +462,7 @@ uninstall_olcrtc() {
     echo "OlConnect_manager (olcRTC) удалён."
 }
 
-# Подбор свободного порта для MTProto (MEKO/telemt) с учётом уже занятых
+# Подбор свободного порта для MTProto (MEKO/telemt) с учётом зарезервированных
 # портов 3x-ui, olcRTC и внутреннего WEB-бэкенда telemt (127.0.0.1:18080).
 pick_mtproto_port() {
     local desired="$1" avoid_csv="$2" p
@@ -450,13 +482,89 @@ pick_mtproto_port() {
     pick_free_port "$avoid_csv"
 }
 
+# WEB MTProto (telemt) на 443 вместе с 3x-ui: отдельный server_name + отдельный
+# сертификат, без вызова установщика MEKO -nginx (он перезаписывает
+# sites-available/default и может перехватить сертификат 3x-ui через certbot).
+setup_meko_web_nginx() {
+    local host="$1" cert="/etc/letsencrypt/live/${host}/fullchain.pem" key="/etc/letsencrypt/live/${host}/privkey.pem"
+    # Убираем возможный старый конфиг MEKO из default, чтобы не было дублей map/upstream.
+    if [[ -f /etc/nginx/sites-available/default ]] && grep -q 'telemt_web' /etc/nginx/sites-available/default 2>/dev/null; then
+        rm -f /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default >/dev/null 2>&1 || true
+    fi
+    if ! command -v certbot >/dev/null 2>&1; then
+        apt-get install -y -qq certbot >/dev/null 2>&1 || true
+    fi
+    if ! { [[ -s "$cert" && -s "$key" ]] && openssl x509 -checkend 604800 -noout -in "$cert" >/dev/null 2>&1; }; then
+        info "Получение SSL-сертификата для WEB MTProto: ${host}"
+        local nginx_was_active=0
+        systemctl is-active --quiet nginx && nginx_was_active=1
+        systemctl stop nginx >/dev/null 2>&1 || true
+        certbot certonly --standalone -d "$host" --non-interactive --agree-tos --email "admin@${host}" >>"$LOG" 2>&1 || true
+        [[ "$nginx_was_active" -eq 1 ]] && systemctl start nginx >/dev/null 2>&1 || true
+        if ! { [[ -s "$cert" && -s "$key" ]] && openssl x509 -checkend 604800 -noout -in "$cert" >/dev/null 2>&1; }; then
+            warn "Let's Encrypt для ${host} не получен (проверьте A-запись). Используем самоподписанный сертификат."
+            mkdir -p /root/cert
+            cert="/root/cert/meko-${host}.pem"; key="/root/cert/meko-${host}.key"
+            openssl req -x509 -newkey rsa:2048 -nodes -keyout "$key" -out "$cert" -days 365 \
+                -subj "/CN=${host}" -addext "subjectAltName=DNS:${host}" >>"$LOG" 2>&1 || true
+        fi
+    fi
+    cat > /etc/nginx/conf.d/telemt-web.conf <<EOF
+map \$http_upgrade \$telemt_connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+upstream telemt_web {
+    server 127.0.0.1:18080;
+    keepalive 64;
+}
+server {
+    listen 443 ssl http2;
+    server_name ${host};
+    ssl_certificate     ${cert};
+    ssl_certificate_key ${key};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 2m;
+    access_log off;
+    location / {
+        proxy_pass http://telemt_web;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$telemt_connection_upgrade;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 65s;
+        proxy_read_timeout 65s;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_next_upstream off;
+    }
+}
+server {
+    listen 80;
+    server_name ${host};
+    location / { return 301 https://\$host\$request_uri; }
+}
+EOF
+    if nginx -t >>"$LOG" 2>&1; then
+        systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || true
+        info "Nginx: WEB MTProto доступен на https://${host} (443, отдельный server_name)"
+    else
+        err "Ошибка конфигурации Nginx для WEB MTProto (см. ${LOG})"
+        MTPROTO_FAILED=1
+    fi
+}
+
 # Установка отдельного MTProto через официальный установщик MEKO:
-# telemt (FakeTLS SNI) + WEB UI через Nginx + фикс v3.
-# Вывод установщика скрывается в лог; ссылки сохраняются и печатаются в финале.
+# telemt (FakeTLS SNI) + WEB UI + фикс v3. Вывод скрывается в лог; ссылки
+# сохраняются и печатаются в финале.
 install_mtproto_meko() {
     stage "Установка MTProto (MEKO / telemt)"
     local setup_file tmp_out rc args=() avoid_port desired_port="9443"
     local valid_domain='^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+    local public_ip; public_ip=$(get_ip)
 
     setup_file=$(mktemp /tmp/3xui-meko-setup.XXXXXX.sh) || { err "Не удалось создать temp-файл"; return 1; }
     if ! curl -fsSL "$MTPROTO_SETUP_URL" -o "$setup_file" >>"$LOG" 2>&1; then
@@ -473,77 +581,69 @@ install_mtproto_meko() {
     port_in=$(ask "Порт MTProto [9443, при конфликте подберётся свободный]: " "9443")
     [[ "$port_in" =~ ^[0-9]+$ ]] && [[ "$port_in" -ge 1 && "$port_in" -le 65535 ]] && desired_port="$port_in" || desired_port="9443"
 
-    # WEB-домен должен отличаться от домена 3x-ui, иначе два server_name на 443 конфликтуют.
+    # WEB-домен telemt обязателен и должен отличаться от домена 3x-ui (server_name на 443).
     local web_default=""
-    if [[ "$INSTALL_3XUI" -eq 1 && -n "${domain:-}" ]]; then
+    if [[ -n "${domain:-}" ]]; then
         web_default="mt.${domain}"
+    else
+        web_default="mt.${public_ip}.nip.io"
     fi
-    web_in=$(ask "WEB-домен для telemt (для HTTPS/Nginx, пусто = без WEB) [${web_default}]: " "$web_default")
-    while [[ -n "$web_in" && "$INSTALL_3XUI" -eq 1 && -n "${domain:-}" && "$web_in" == "$domain" && "$tries" -lt 2 ]]; do
-        warn "WEB-домен не должен совпадать с доменом 3x-ui (${domain})"
-        web_in=$(ask "Укажите другой WEB-домен (или пусто = без WEB): " "")
+    web_in=$(ask "WEB-домен telemt (A-запись на этот сервер) [${web_default}]: " "$web_default")
+    while { [[ -z "$web_in" ]] || [[ ! "$web_in" =~ $valid_domain ]] || { [[ "$INSTALL_3XUI" -eq 1 && -n "${domain:-}" && "$web_in" == "$domain" ]]; }; } && [[ "$tries" -lt 3 ]]; do
+        warn "WEB-домен должен быть корректным и отличаться от домена 3x-ui (${domain:-нет})"
+        web_in=$(ask "WEB-домен telemt: " "$web_default")
         tries=$((tries+1))
     done
-    if [[ -n "$web_in" && ! "$web_in" =~ $valid_domain ]]; then
-        warn "Некорректный WEB-домен (${web_in}) — WEB для MTProto отключён"
-        web_in=""
-    fi
-    if [[ -n "$web_in" && "$INSTALL_3XUI" -eq 1 && -n "${domain:-}" && "$web_in" == "$domain" ]]; then
-        warn "WEB-домен совпадает с 3x-ui — WEB для MTProto отключён"
-        web_in=""
+    if [[ -z "$web_in" || ! "$web_in" =~ $valid_domain ]] || [[ "$INSTALL_3XUI" -eq 1 && -n "${domain:-}" && "$web_in" == "$domain" ]]; then
+        err "Не удалось получить корректный WEB-домен для MTProto"
+        rm -f "$setup_file" >/dev/null 2>&1 || true
+        MTPROTO_FAILED=1
+        return 1
     fi
     MTPROTO_WEB_HOST="$web_in"
 
-    if [[ -n "$MTPROTO_WEB_HOST" ]]; then
-        user_in=$(ask "WEB-пользователь telemt [${MTPROTO_WEB_USER}]: " "$MTPROTO_WEB_USER")
-        [[ -n "$user_in" ]] && MTPROTO_WEB_USER="$user_in"
-        secret_in=$(ask "WEB-секрет telemt (32 hex, пусто = сгенерировать): " "")
-        if [[ -n "$secret_in" && "$secret_in" =~ ^[0-9a-fA-F]{32}$ ]]; then
-            MTPROTO_WEB_SECRET="$secret_in"
-        else
-            [[ -n "$secret_in" ]] && warn "Некорректный WEB-секрет (нужно 32 hex) — сгенерирован случайный"
-            MTPROTO_WEB_SECRET=$(openssl rand -hex 16 2>/dev/null || gen_hex 16)
-        fi
+    user_in=$(ask "WEB-пользователь telemt [${MTPROTO_WEB_USER}]: " "$MTPROTO_WEB_USER")
+    [[ -n "$user_in" ]] && MTPROTO_WEB_USER="$user_in"
+    secret_in=$(ask "WEB-секрет telemt (32 hex, пусто = сгенерировать): " "")
+    if [[ -n "$secret_in" && "$secret_in" =~ ^[0-9a-fA-F]{32}$ ]]; then
+        MTPROTO_WEB_SECRET="$secret_in"
+    else
+        [[ -n "$secret_in" ]] && warn "Некорректный WEB-секрет (нужно 32 hex) — сгенерирован случайный"
+        MTPROTO_WEB_SECRET=$(openssl rand -hex 16 2>/dev/null || gen_hex 16)
     fi
 
-    # Зарезервированные порты 3x-ui / olcRTC / telemt WEB.
-    avoid_port="80,443,${NGINX_PORT:-443},${PANEL_PORT:-2096},${SUB_PORT:-2097},18080,8443,8080,3000,4443,2443,4430,2444,2445,2446,2447,2448"
+    # Проверка конфликтов портов с учётом уже выбранных/занятых портов всех компонентов.
+    avoid_port="${RESERVED_PORTS},${NGINX_PORT:-443},${PANEL_PORT:-2096},${SUB_PORT:-2097}"
     [[ -n "${OLCRTC_ADMIN_PORT_DETECTED:-}" ]] && avoid_port="${avoid_port},${OLCRTC_ADMIN_PORT_DETECTED}"
     [[ -n "${OLCRTC_SUB_PORT_DETECTED:-}" ]] && avoid_port="${avoid_port},${OLCRTC_SUB_PORT_DETECTED}"
-    if [[ "$INSTALL_OLCRTC" -eq 1 && -z "$OLCRTC_ADMIN_PORT_DETECTED" ]]; then
-        avoid_port="${avoid_port},9443"
-    fi
     MTPROTO_PORT=$(pick_mtproto_port "$desired_port" "$avoid_port") || {
         err "Не удалось найти свободный порт для MTProto"
         rm -f "$setup_file" >/dev/null 2>&1 || true
+        MTPROTO_FAILED=1
         return 1
     }
     if [[ "$MTPROTO_PORT" != "$desired_port" ]]; then
         warn "Для MTProto выбран порт ${MTPROTO_PORT} вместо ${desired_port}"
     fi
 
-    # MEKO -nginx жёстко использует порт 443. Если 3x-ui вынесен на другой порт,
-    # WEB-режим MEKO лучше не включать, чтобы не показывать недоступный URL.
-    if [[ -n "$MTPROTO_WEB_HOST" && "$INSTALL_3XUI" -eq 1 && "${NGINX_PORT:-443}" != "443" ]]; then
-        warn "Nginx 3x-ui слушает ${NGINX_PORT} (-nginx MEKO требует 443) — WEB для MTProto пропущен"
-        MTPROTO_WEB_HOST=""
-    fi
-
+    # FIкс v3: порт MTProto, а WEB на 443 добавляется всегда при включённом WEB.
+    MTPROTO_FIX_PORT="${MTPROTO_PORT},443"
     args=(-telemt -domain "$MTPROTO_SNI" -port "$MTPROTO_PORT" \
-          -version "$MTPROTO_VERSION" -fix -fix-type "$MTPROTO_FIX_TYPE")
-    MTPROTO_FIX_PORT="$MTPROTO_PORT"
-    if [[ -n "$MTPROTO_WEB_HOST" ]]; then
-        args+=(-web -web-host "$MTPROTO_WEB_HOST" -web-user "$MTPROTO_WEB_USER" -web-secret "$MTPROTO_WEB_SECRET" -nginx)
-        MTPROTO_WEB_NGINX=1
-        [[ "$MTPROTO_PORT" != "443" ]] && MTPROTO_FIX_PORT="${MTPROTO_PORT},443"
+          -version "$MTPROTO_VERSION" -fix -fix-type "$MTPROTO_FIX_TYPE" \
+          -fix-port "$MTPROTO_FIX_PORT" \
+          -web -web-host "$MTPROTO_WEB_HOST" -web-user "$MTPROTO_WEB_USER" \
+          -web-secret "$MTPROTO_WEB_SECRET")
+    # При совместной установке с 3x-ui Nginx настраиваем сами (без -nginx),
+    # чтобы не затереть конфиг и сертификат 3x-ui на порту 443.
+    if [[ "$INSTALL_3XUI" -eq 0 ]]; then
+        args+=(-nginx)
     fi
+    MTPROTO_WEB_NGINX=1
 
     if ufw status 2>/dev/null | grep -q '^Status: active'; then
         ufw allow "${MTPROTO_PORT}/tcp" >/dev/null 2>&1 || true
-        if [[ "$MTPROTO_WEB_NGINX" -eq 1 ]]; then
-            ufw allow 80/tcp >/dev/null 2>&1 || true
-            ufw allow 443/tcp >/dev/null 2>&1 || true
-        fi
+        ufw allow 80/tcp >/dev/null 2>&1 || true
+        ufw allow 443/tcp >/dev/null 2>&1 || true
     fi
 
     info "Запуск установщика MEKO (лог: ${LOG})"
@@ -562,13 +662,17 @@ install_mtproto_meko() {
         MTPROTO_FAILED=1
         return 1
     fi
+    if [[ "$INSTALL_3XUI" -eq 1 ]]; then
+        setup_meko_web_nginx "$MTPROTO_WEB_HOST"
+    fi
     mkdir -p /opt/mtpr-simple
     printf '%s\n' "$MTPROTO_PORT" > /opt/mtpr-simple/installer_port 2>/dev/null || true
     info "MTProto (MEKO / telemt) установлен на порту ${MTPROTO_PORT}"
 }
 
 uninstall_mtproto_meko() {
-    local saved_port=""
+    local saved_port="" found=0
+    [[ -d /etc/telemt || -d /opt/mtpr-simple || -f /etc/nginx/conf.d/telemt-web.conf ]] && found=1
     [[ -f /opt/mtpr-simple/installer_port ]] && saved_port=$(cat /opt/mtpr-simple/installer_port 2>/dev/null | tr -dc '0-9')
     systemctl stop telemt >/dev/null 2>&1 || true
     systemctl disable telemt >/dev/null 2>&1 || true
@@ -582,7 +686,7 @@ uninstall_mtproto_meko() {
     rm -rf /etc/telemt /opt/mtpr-simple /var/lib/telemt >/dev/null 2>&1 || true
     rm -f /usr/local/bin/telemt /usr/local/bin/mekopr /usr/local/bin/meko >/dev/null 2>&1 || true
     [[ -n "$saved_port" ]] && ufw delete allow "${saved_port}/tcp" >/dev/null 2>&1 || true
-    echo "MTProto (MEKO / telemt) удалён (правила фикса можно снять через sudo mekopr до удаления лаунчера)."
+    [[ "$found" -eq 1 ]] && echo "MTProto (MEKO / telemt) удалён (правила фикса можно снять через sudo mekopr до удаления лаунчера)."
 }
 
 show_mtproto_summary() {
@@ -597,11 +701,9 @@ show_mtproto_summary() {
     echo -e "  ${C}SNI:${NC}        ${MTPROTO_SNI}"
     echo -e "  ${C}Версия:${NC}     ${MTPROTO_VERSION}"
     echo -e "  ${C}Фикс:${NC}       ${MTPROTO_FIX_TYPE} (порты ${MTPROTO_FIX_PORT:-$MTPROTO_PORT})"
-    if [[ -n "$MTPROTO_WEB_HOST" ]]; then
-        echo -e "  ${C}WEB UI:${NC}     https://${MTPROTO_WEB_HOST}"
-        echo -e "  ${C}WEB-пользователь:${NC} ${MTPROTO_WEB_USER}"
-        echo -e "  ${C}WEB-секрет:${NC} ${MTPROTO_WEB_SECRET}"
-    fi
+    echo -e "  ${C}WEB UI:${NC}     https://${MTPROTO_WEB_HOST}"
+    echo -e "  ${C}WEB-пользователь:${NC} ${MTPROTO_WEB_USER}"
+    echo -e "  ${C}WEB-секрет:${NC} ${MTPROTO_WEB_SECRET}"
     if [[ -n "$MTPROTO_LINKS" ]]; then
         echo -e "  ${C}Ссылки для подключения:${NC}"
         echo "$MTPROTO_LINKS" | sed 's/^/    /'
@@ -1149,6 +1251,9 @@ configure_nginx() {
     ufw allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
     ufw allow 80/tcp >/dev/null 2>&1 || true
     rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
+    if grep -q 'telemt_web' /etc/nginx/sites-available/default 2>/dev/null; then
+        rm -f /etc/nginx/sites-available/default 2>/dev/null || true
+    fi
     mkdir -p /etc/nginx/sites-enabled /var/www/3xui-mask
     generate_mask_site /var/www/3xui-mask
 }
@@ -1181,8 +1286,10 @@ configure_protocols() {
     info "REALITY SNI: ${reality_sni}"
 
     # Pick ports safely (avoid collisions with panel/nginx/sub and already-used ports)
-    local reserved_ports="80,443,${PANEL_PORT:-2096},${SUB_PORT:-2097},${NGINX_PORT:-443},2444,2445,2446,2447,2448,8443,9443,8080,3000,4443,2096,2097,2099,3096,3097,3099,4096,4097"
-    REALITY_PORT=$(pick_free_port "${reserved_ports},${HY2_PORT:-2443},${TUIC_PORT:-4430}") || REALITY_PORT=$(shuf -i 10000-60000 -n 1)
+    local reserved_ports="${RESERVED_PORTS},${PANEL_PORT:-2096},${SUB_PORT:-2097},${NGINX_PORT:-443}"
+    [[ -n "${OLCRTC_ADMIN_PORT_DETECTED:-}" ]] && reserved_ports="${reserved_ports},${OLCRTC_ADMIN_PORT_DETECTED}"
+    [[ -n "${OLCRTC_SUB_PORT_DETECTED:-}" ]] && reserved_ports="${reserved_ports},${OLCRTC_SUB_PORT_DETECTED}"
+    REALITY_PORT=$(pick_free_port "${reserved_ports}") || REALITY_PORT=$(shuf -i 10000-60000 -n 1)
     reserved_ports="${reserved_ports},${REALITY_PORT}"
 
     # Keep HY2/TUIC defaults when free; otherwise pick alternatives
@@ -1588,7 +1695,7 @@ write_nginx_and_display() {
     [[ -n "${domain:-}" ]] && server_names="${domain} _"
     cat > /etc/nginx/sites-enabled/3xui-main.conf <<NGINXEOF
 server {
-    listen ${NGINX_PORT} ssl http2;
+    listen ${NGINX_PORT} ssl http2 default_server;
     server_name ${server_names};
     ssl_certificate ${SSL_CERT};
     ssl_certificate_key ${SSL_KEY};
@@ -1623,7 +1730,7 @@ server {
     location / { root /var/www/3xui-mask; index index.html; try_files \$uri \$uri.html \$uri/ /index.html; }
 }
 server {
-    listen 80;
+    listen 80 default_server;
     server_name ${server_names};
     location = /sub { return 301 /sub/; }
     location /sub/ {
@@ -1790,7 +1897,7 @@ main() {
     info "IP сервера: $(get_ip)"
     real_ip=$(get_ip)
     choose_install_mode
-    choose_mtproto_option
+    reserve_port_plan
 
     if [[ "$INSTALL_3XUI" -eq 1 ]]; then
     # Роль панели: спрашиваем сразу, до установки (влияет на создание API-токена ниже)
