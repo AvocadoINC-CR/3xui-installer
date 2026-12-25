@@ -1,8 +1,8 @@
 # 3X-UI Universal Installer
 
-Универсальный установщик: **3x-ui** (панель, подписка/HTTPS, 9 протоколов, маскировочный сайт, защита) и/или **OlConnect_manager / olcRTC** — одной командой.
+Универсальный установщик: **3x-ui** (панель, подписка/HTTPS, 8 протоколов, маскировочный сайт, защита), опционально **OlConnect_manager / olcRTC** и/или отдельный **MTProto через MEKO (telemt + WEB + фикс v3)** — одной командой.
 
-> В конце установки выводятся URL панели, **ссылка + QR-код подписки клиента `omega`** (один клиент на все инбаунды) и данные доступа к Admin UI olcRTC (если он установлен).
+> В конце установки выводятся URL панели, **ссылка + QR-код подписки клиента `omega`** (один клиент на все инбаунды), данные доступа к Admin UI olcRTC и ссылки/логин WEB для MTProto MEKO (если выбраны).
 
 ---
 
@@ -12,8 +12,9 @@
 |---|---|---|
 | ⚡ | **Установка в один шаг** | 3x-ui + панель + подписка + протоколы настраиваются автоматически |
 | 🧩 | **Выбор состава** | `3x-ui`, `3x-ui + olcRTC` или только `olcRTC`; компоненты работают одновременно |
+| 📱 | **MTProto отдельно (MEKO)** | Устанавливается по желанию через `telemt`, с WEB UI и фиксом v3; не попадает в подписку 3x-ui |
 | 👤 | **Один клиент `omega`** | Единый клиент назначен на все инбаунды; в конце выводятся ссылка и QR-код подписки (и для `master`, и для `node`) |
-| 🌐 | **9 протоколов** | REALITY, Hysteria2, XHTTP, VLESS-WS, Trojan-gRPC, VMess-WS, Shadowsocks, TUIC, MTProto-WS |
+| 🌐 | **8 протоколов в подписке** | REALITY, Hysteria2, XHTTP, VLESS-WS, Trojan-gRPC, VMess-WS, Shadowsocks, TUIC (`MTProto-WS` убран из подписки) |
 | 🔒 | **HTTPS для панели и подписки** | Let's Encrypt для домена / `IP.sslip.io` / `IP.nip.io` (для IP) или self-signed fallback |
 | 🧭 | **Nginx reverse proxy** | Панель и подписка опубликованы через Nginx; backend-порты скрыты на localhost |
 | 🎭 | **Маскировочный сайт** | Случайный многостраничный «живой» сайт-заглушка (8 страниц + CSS/favicon) в `/var/www/3xui-mask/` |
@@ -50,8 +51,9 @@ sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/3xui-
 6. Режим SSL (домен / IP / без SSL)
 7. Порт Nginx (по умолчанию `443`)
 8. Для olcRTC: `carrier` (`jitsi`/`telemost`/`wbstream`), `transport`, имя соединения и Room ID (по желанию)
+9. **Установить MTProto отдельно через MEKO?** — `y/N` (по умолчанию `N`); при `y` спрашиваются SNI-домен (`ozon.ru`), порт (`9443`, при конфликте подбирается свободный), WEB-домен, пользователь и секрет
 
-> При использовании `AUTO_ANSWERS` ответы передаются в том же порядке (по одному на строку). Пустое значение = значение по умолчанию (`1` для состава, `master` для роли). Для неинтерактивного выбора состава можно задать переменную `INSTALL_MODE=3xui|both|olcrtc` — тогда первый вопрос пропускается.
+> При использовании `AUTO_ANSWERS` ответы передаются в том же порядке (по одному на строку). Пустое значение = значение по умолчанию (`1` для состава, `master` для роли, `n` для MTProto). Для неинтерактивного выбора можно задать переменные `INSTALL_MODE=3xui|both|olcrtc` и `INSTALL_MTPROTO=1|0` — соответствующие вопросы будут пропущены.
 
 ---
 
@@ -63,12 +65,13 @@ sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/3xui-
 - базовый URL подписки
 - **клиента `omega`** (назначен на все инбаунды)
 - **ссылку подписки `omega`** и **QR-код** для быстрого импорта в клиент (Incy и др.)
+- при выборе MTProto MEKO: порт, SNI, WEB-логин/секрет и **`tg://` ссылки** для подключения
 
 QR выводится всегда — и для `master`, и для `node`.
 
 ---
 
-## Совместная работа 3x-ui и OlConnect_manager (olcRTC)
+## Совместная работа: 3x-ui, olcRTC и MTProto (MEKO)
 
 При выборе `3x-ui + olcRTC` оба продукта устанавливаются на один сервер:
 
@@ -79,6 +82,17 @@ QR выводится всегда — и для `master`, и для `node`.
 - порты 3x-ui выбираются с учётом портов olcRTC, чтобы не было коллизий;
 - если включён UFW, необходимые порты olcRTC добавляются автоматически;
 - `3xui-installer --uninstall` удаляет оба компонента (включая olcRTC).
+
+Если дополнительно выбран **MTProto через MEKO**:
+
+- используется официальный установщик [`Mekotofeuka/MTPROTO_FIX_By_MEKO`](https://github.com/Mekotofeuka/MTPROTO_FIX_By_MEKO): `telemt 3.5.6` на SNI `ozon.ru` + WEB UI + фикс `v3`;
+- порт MTProto по умолчанию `9443`; перед запуском проверяется занятость портов 3x-ui, olcRTC и `127.0.0.1:18080`, при конфликте автоматически подбирается свободный (`9444`, `9445`, ...);
+- WEB-домен telemt должен отличаться от домена 3x-ui (иначе конфликтуют `server_name` на `443`); если Nginx 3x-ui слушает не `443`, WEB-режим MEKO пропускается;
+- WEB-секрет по умолчанию генерируется случайным 32-символьным hex (можно задать свой при запросе);
+- фикс `v3` применяется к порту MTProto, а при включённом WEB/Nginx — к `<порт MTProto>,443`;
+- ссылки `tg://proxy` и `tg://webproxy`, порт, SNI и WEB-логин/секрет выводятся в конце установки; подробный лог — `/var/log/3xui-installer.log`;
+- управление установленным MTProto: `sudo mekopr`;
+- MTProto MEKO **не добавляется** в подписку `omega` и не создаёт inbound в 3x-ui.
 
 ---
 
@@ -94,7 +108,6 @@ QR выводится всегда — и для `master`, и для `node`.
 | **Trojan-gRPC** | Через Nginx (backend plain) | случайное имя gRPC-сервиса |
 | **VMess-WS** | Через Nginx (backend plain) | случайный путь (генерируется при установке) |
 | **Shadowsocks** | Прямой TCP/UDP (без Nginx) | случайный порт |
-| **MTProto-WS** | Через Nginx (backend plain) | случайный путь (генерируется при установке) |
 
 > HTTP/WS/gRPC/XHTTP протоколы публикуются через Nginx на `443` (или выбранный порт). REALITY/Hysteria2/TUIC/Shadowsocks работают напрямую на своих портах.
 
@@ -167,6 +180,7 @@ sudo 3xui-installer --uninstall
 Удаление (best effort) очищает:
 - 3x-ui, сервис и данные
 - OlConnect_manager (olcRTC): бинарники, systemd-юниты, конфиги/ключи и сервисы
+- MTProto MEKO (`telemt`): сервис, конфиги `/etc/telemt`, `/opt/mtpr-simple`, WEB-конфиг Nginx и правило UFW
 - конфиги Nginx, созданные установщиком
 - сертификаты, созданные установщиком
 - маскировочный сайт
@@ -184,6 +198,8 @@ sudo 3xui-installer --uninstall
 | `/root/cert/` | Сертификаты, созданные установщиком |
 | `/var/log/3xui-installer.log` | Лог установки |
 | `/etc/x-ui/x-ui.db` | База 3x-ui (настройки/инбаунды) |
+| `/etc/telemt/telemt.toml` | Конфиг MTProto MEKO (если установлен) |
+| `/opt/mtpr-simple/` | Состояние и утилиты MEKO |
 
 ---
 
@@ -199,6 +215,7 @@ sudo 3xui-installer --uninstall
 
 - [MHSanaei/3x-ui](https://github.com/MHSanaei/3x-ui) — официальный проект и скрипт установки 3x-ui, который используется этим установщиком.
 - [Oleglog/OlConnect_manager](https://github.com/Oleglog/OlConnect_manager) — проект olcRTC и его официальный установщик для опциональной совместной установки.
+- [Mekotofeuka/MTPROTO_FIX_By_MEKO](https://github.com/Mekotofeuka/MTPROTO_FIX_By_MEKO) — установщик MTProto (`telemt` + WEB + фикс) для опциональной отдельной установки.
 - [itsnotkubrick/3X-UI_KIT](https://github.com/itsnotkubrick/3X-UI_KIT) — идеи и референсы по настройке инбаундов, SNI/маскировке и структуре установки.
 - Тестировщикам и пользователям проекта — за проверки, баг-репорты и обратную связь.
 
