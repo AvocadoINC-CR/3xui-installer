@@ -25,9 +25,9 @@ show_start() {
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⣦⡀⠀⠀⠀⠀⠀⠀⠀⣀⣤⠞⠑⠬⣄⡀⠀⠀⠀⠀⠀⠀⣴⡿⠟⠀⠀⠀⠀⠀⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠳⣦⣤⣠⣤⣴⠶⠟⠋⠁⠀⠀⠀⠀⠈⠉⠉⠉⠉⠉⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀
                                                
-            Lotus Universal Door Installer              
-            3x-ui + olcRTC + MTProto (MEKO)             
-               Автоматическая установка   
+            🪷 Lotus Universal Door Installer 🪷             
+               3x-ui + olcRTC + MTProto (MEKO)            
+                    Автоматическая установка   
                                               
  
   ${NC}"
