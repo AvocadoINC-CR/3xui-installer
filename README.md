@@ -44,10 +44,10 @@ sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/3xui-
 ### Что спросит установщик
 
 1. **Что установить** — единое меню со всеми возможными комбинациями:
-   - `1) 3x-ui` (по умолчанию)
+   - `1) 3x-ui`
    - `2) 3x-ui + MTProto (MEKO)`
    - `3) 3x-ui + OlConnect_manager (olcRTC)`
-   - `4) 3x-ui + OlConnect_manager (olcRTC) + MTProto (MEKO)`
+   - `4) 3x-ui + OlConnect_manager (olcRTC) + MTProto (MEKO)` (по умолчанию)
    - `5) только OlConnect_manager (olcRTC)`
    - `6) OlConnect_manager (olcRTC) + MTProto (MEKO)`
    - `7) только MTProto (MEKO)`

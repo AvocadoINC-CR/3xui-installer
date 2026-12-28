@@ -54,9 +54,9 @@ parse_install_choice() {
 }
 
 choose_install_mode() {
-    local ans norm has_env=0
-    if [[ -n "${INSTALL_3XUI+x}" || -n "${INSTALL_OLCRTC+x}" || -n "${INSTALL_MTPROTO+x}" ]]; then
-        has_env=1
+    local ans norm
+    # Явные флаги компонентов имеют приоритет (non-empty = задано пользователем/окружением).
+    if [[ -n "${INSTALL_3XUI:-}${INSTALL_OLCRTC:-}${INSTALL_MTPROTO:-}" ]]; then
         INSTALL_3XUI="${INSTALL_3XUI:-0}"
         INSTALL_OLCRTC="${INSTALL_OLCRTC:-0}"
         INSTALL_MTPROTO="${INSTALL_MTPROTO:-0}"
@@ -75,15 +75,15 @@ choose_install_mode() {
     echo "  1) 3x-ui"
     echo "  2) 3x-ui + MTProto (MEKO)"
     echo "  3) 3x-ui + OlConnect_manager (olcRTC)"
-    echo "  4) 3x-ui + OlConnect_manager (olcRTC) + MTProto (MEKO)"
+    echo "  4) 3x-ui + OlConnect_manager (olcRTC) + MTProto (MEKO) [по умолчанию]"
     echo "  5) только OlConnect_manager (olcRTC)"
     echo "  6) OlConnect_manager (olcRTC) + MTProto (MEKO)"
     echo "  7) только MTProto (MEKO)"
     echo "  0) отмена"
-    ans=$(ask "Выбор [1-7, по умолчанию 1]: " "1")
+    ans=$(ask "Выбор [1-7, по умолчанию 4]: " "4")
     until parse_install_choice "$ans"; do
         warn "Неизвестный выбор: ${ans}"
-        ans=$(ask "Выбор [1-7, по умолчанию 1]: " "1")
+        ans=$(ask "Выбор [1-7, по умолчанию 4]: " "4")
     done
 }
 
@@ -133,16 +133,17 @@ WBP=""
 PANEL_ROLE="master"
 NODE_API_TOKEN=""
 
-# Что устанавливать: 3xui | both | olcrtc (можно задать переменной окружения)
+# Что устанавливать (можно задать переменными окружения до запуска):
+# INSTALL_MODE=3xui|both|olcrtc|3xui+meko|olcrtc+meko|all  или флаги INSTALL_3XUI/INSTALL_OLCRTC/INSTALL_MTPROTO=1|0
 INSTALL_MODE="${INSTALL_MODE:-}"
-INSTALL_3XUI=1
-INSTALL_OLCRTC=0
+INSTALL_3XUI="${INSTALL_3XUI:-}"
+INSTALL_OLCRTC="${INSTALL_OLCRTC:-}"
+INSTALL_MTPROTO="${INSTALL_MTPROTO:-}"
 OLCRTC_SETUP_URL="https://raw.githubusercontent.com/Oleglog/OlConnect_manager/master/server-install/olcrtc-setup.sh"
 OLCRTC_ADMIN_PORT_DETECTED=""
 OLCRTC_SUB_PORT_DETECTED=""
 
 # Опциональный отдельный MTProto через установщик MEKO (telemt + WEB + фикс v3).
-INSTALL_MTPROTO="${INSTALL_MTPROTO:-0}"
 MTPROTO_SETUP_URL="https://raw.githubusercontent.com/Mekotofeuka/MTPROTO_FIX_By_MEKO/main/install.sh"
 MTPROTO_PORT=""
 MTPROTO_SNI="ozon.ru"
