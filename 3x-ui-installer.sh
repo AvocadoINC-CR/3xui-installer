@@ -487,7 +487,9 @@ pick_mtproto_port() {
 # сертификат, без вызова установщика MEKO -nginx (он перезаписывает
 # sites-available/default и может перехватить сертификат 3x-ui через certbot).
 setup_meko_web_nginx() {
-    local host="$1" cert="/etc/letsencrypt/live/${host}/fullchain.pem" key="/etc/letsencrypt/live/${host}/privkey.pem"
+    local host="$1"
+    local cert="/etc/letsencrypt/live/${host}/fullchain.pem"
+    local key="/etc/letsencrypt/live/${host}/privkey.pem"
     # Убираем возможный старый конфиг MEKO из default, чтобы не было дублей map/upstream.
     if [[ -f /etc/nginx/sites-available/default ]] && grep -q 'telemt_web' /etc/nginx/sites-available/default 2>/dev/null; then
         rm -f /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default >/dev/null 2>&1 || true
