@@ -88,12 +88,13 @@ choose_install_mode() {
 }
 
 # Единый план зарезервированных портов: компоненты не смогут занять порт друг друга.
-RESERVED_PORTS="80,443,2096,2097,2098,2099,3096,3097,3099,4096,4097,18080,2443,4430,2444,2445,2446,2447,2448,8080,3000,4443,8443,9443"
+RESERVED_PORTS="80,443,2096,2097,2098,2099,3096,3097,3099,4096,4097,18080,18081,9091,2443,4430,2444,2445,2446,2447,2448,8080,3000,4443,8443,9443"
 reserve_port_plan() {
     local extra="${1:-}"
     [[ -n "$extra" ]] && RESERVED_PORTS="${RESERVED_PORTS},${extra}"
     echo -e "${C}Зарезервированные порты:${NC} ${RESERVED_PORTS}"
-    echo -e "${D}  3x-ui Nginx: 80/443 | панель: 2096/2098 | подписка: 2097 | olcRTC Admin: 8443 | MTProto MEKO: 9443 | WEB backend: 18080${NC}"
+    echo -e "${D}  3x-ui Nginx: 80/443 | панель: 2096/2098 | подписка: 2097 | olcRTC Admin: 8443 | MTProto MEKO: 9443${NC}"
+    echo -e "${D}  telemt WEB: 18080 | Telemt Panel: 18081 | telemt API: 9091${NC}"
 }
 
 
@@ -156,6 +157,16 @@ MTPROTO_FIX_TYPE="v3"
 MTPROTO_FIX_PORT=""
 MTPROTO_LINKS=""
 MTPROTO_FAILED=0
+
+# Веб-панель управления Telemt (amirotin/telemt_panel) по пути /panel/ на WEB-домене.
+TELEMT_PANEL_VERSION="v1.0.0-rc.4"
+TELEMT_PANEL_SETUP_URL="https://raw.githubusercontent.com/amirotin/telemt_panel/v1.0.0-rc.4/install.sh"
+TELEMT_PANEL_BASE_PATH="/panel"
+TELEMT_PANEL_PORT=""
+TELEMT_PANEL_ADMIN_USER="admin"
+TELEMT_PANEL_ADMIN_PASS=""
+TELEMT_PANEL_FAILED=0
+TELEMT_PANEL_LOC_CONF="/etc/nginx/conf.d/telemt-panel-location.conf"
 
 pub_host=""
 
@@ -681,6 +692,112 @@ install_mtproto_meko() {
     info "MTProto (MEKO / telemt) установлен на порту ${MTPROTO_PORT}"
 }
 
+# Веб-панель Telemt Panel: пользователи, квоты, ссылки/QR, конфиг и журналы Telemt.
+# Работает поверх HTTP API telemt (127.0.0.1:9091), сама слушает только loopback
+# и проксируется через Nginx по пути /panel/ на WEB-домене MEKO.
+install_telemt_panel() {
+    [[ "$INSTALL_MTPROTO" -eq 1 ]] || return 0
+    if [[ "$MTPROTO_FAILED" -eq 1 || -z "$MTPROTO_WEB_HOST" ]]; then
+        warn "Telemt Panel не установлена: MTProto (MEKO / telemt) не готов"
+        TELEMT_PANEL_FAILED=1
+        return 0
+    fi
+    stage "Установка веб-панели Telemt Panel"
+    local panel_setup avoid_panel p rc web_conf candidate
+    panel_setup=$(mktemp /tmp/3xui-telemt-panel.XXXXXX.sh) || { err "Не удалось создать temp-файл"; return 1; }
+    if ! curl -fsSL "$TELEMT_PANEL_SETUP_URL" -o "$panel_setup" >>"$LOG" 2>&1; then
+        err "Не удалось скачать установщик Telemt Panel"
+        rm -f "$panel_setup" >/dev/null 2>&1 || true
+        TELEMT_PANEL_FAILED=1
+        return 1
+    fi
+    chmod +x "$panel_setup"
+
+    # 18081 зарезервирован именно под панель — не считаем его чужим портом.
+    avoid_panel=$(echo "${RESERVED_PORTS}" | tr ',' '\n' | grep -v '^18081$' | paste -sd, -)
+    avoid_panel="${avoid_panel},${MTPROTO_PORT:-9443},${NGINX_PORT:-443},${PANEL_PORT:-2096},${SUB_PORT:-2097}"
+    TELEMT_PANEL_PORT=""
+    for p in 18081 18082 18083; do
+        if ! port_is_busy "$p" && [[ ",${avoid_panel}," != *",${p},"* ]]; then
+            TELEMT_PANEL_PORT="$p"
+            break
+        fi
+    done
+    if [[ -z "$TELEMT_PANEL_PORT" ]]; then
+        TELEMT_PANEL_PORT=$(pick_free_port "$avoid_panel") || {
+            err "Не удалось подобрать порт для Telemt Panel"
+            rm -f "$panel_setup" >/dev/null 2>&1 || true
+            TELEMT_PANEL_FAILED=1
+            return 1
+        }
+    fi
+    TELEMT_PANEL_ADMIN_PASS=$(openssl rand -hex 10 2>/dev/null || gen_hex 10)
+
+    info "Запуск установщика Telemt Panel (лог: ${LOG})"
+    TP_LANG=ru \
+    TP_TELEMT_URL="http://127.0.0.1:9091" \
+    TP_TELEMT_AUTH_HEADER="" \
+    TP_ADMIN_USER="$TELEMT_PANEL_ADMIN_USER" \
+    TP_ADMIN_PASSWORD="$TELEMT_PANEL_ADMIN_PASS" \
+    TP_LISTEN="127.0.0.1:${TELEMT_PANEL_PORT}" \
+    TP_TLS_MODE=proxy \
+    TP_BASE_PATH="$TELEMT_PANEL_BASE_PATH" \
+    TP_SUBPAGE=no \
+    TP_RUN_AS=root \
+    TP_STORE_DRIVER=sqlite \
+    TP_OPEN_FIREWALL=no \
+        bash "$panel_setup" --yes --lang ru --version "$TELEMT_PANEL_VERSION" >>"$LOG" 2>&1
+    rc=$?
+    rm -f "$panel_setup" >/dev/null 2>&1 || true
+    if [[ $rc -ne 0 ]]; then
+        warn "Установщик Telemt Panel завершился с ошибкой (rc=${rc}). Лог: ${LOG}"
+        TELEMT_PANEL_FAILED=1
+        return 1
+    fi
+
+    # Доверяем заголовкам X-Forwarded-* от нашего Nginx на loopback.
+    if [[ -f /etc/telemt-panel/config.toml ]] && ! grep -q '^trusted_proxies' /etc/telemt-panel/config.toml 2>/dev/null; then
+        sed -i '1i trusted_proxies = ["127.0.0.1/32"]' /etc/telemt-panel/config.toml
+        systemctl restart telemt-panel >/dev/null 2>&1 || true
+    fi
+
+    cat > "$TELEMT_PANEL_LOC_CONF" <<PNGEOF
+location = ${TELEMT_PANEL_BASE_PATH} { return 308 ${TELEMT_PANEL_BASE_PATH}/; }
+location ^~ ${TELEMT_PANEL_BASE_PATH}/ {
+    proxy_pass http://127.0.0.1:${TELEMT_PANEL_PORT};
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_set_header Host \$http_host;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+    proxy_set_header X-Forwarded-Host \$http_host;
+}
+PNGEOF
+    web_conf=""
+    for candidate in /etc/nginx/conf.d/telemt-web.conf /etc/nginx/sites-available/default; do
+        if [[ -f "$candidate" ]] && grep -q 'telemt_web' "$candidate" 2>/dev/null; then
+            web_conf="$candidate"
+            break
+        fi
+    done
+    if [[ -n "$web_conf" ]]; then
+        if ! grep -q 'telemt-panel-location.conf' "$web_conf" 2>/dev/null; then
+            sed -i "0,/^server {/s#^server {#server {\n    include ${TELEMT_PANEL_LOC_CONF};#" "$web_conf"
+        fi
+        if nginx -t >>"$LOG" 2>&1; then
+            systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || true
+            info "Telemt Panel доступна: https://${MTPROTO_WEB_HOST}${TELEMT_PANEL_BASE_PATH}/"
+        else
+            err "Ошибка Nginx при подключении Telemt Panel (см. ${LOG})"
+            TELEMT_PANEL_FAILED=1
+        fi
+    else
+        warn "Не найден Nginx-конфиг telemt_web — панель доступна только локально на 127.0.0.1:${TELEMT_PANEL_PORT}"
+        TELEMT_PANEL_FAILED=1
+    fi
+}
+
 uninstall_mtproto_meko() {
     local saved_port="" found=0
     [[ -d /etc/telemt || -d /opt/mtpr-simple || -f /etc/nginx/conf.d/telemt-web.conf ]] && found=1
@@ -692,8 +809,17 @@ uninstall_mtproto_meko() {
     if [[ -f /etc/nginx/sites-enabled/default ]] && grep -q 'telemt_web' /etc/nginx/sites-enabled/default 2>/dev/null; then
         rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-available/default >/dev/null 2>&1 || true
     fi
-    rm -f /etc/nginx/conf.d/telemt-web.conf >/dev/null 2>&1 || true
+    for f in /etc/nginx/sites-available/default /etc/nginx/conf.d/telemt-web.conf; do
+        [[ -f "$f" ]] && sed -i '/telemt-panel-location.conf/d' "$f" >/dev/null 2>&1 || true
+    done
+    rm -f /etc/nginx/conf.d/telemt-web.conf "$TELEMT_PANEL_LOC_CONF" >/dev/null 2>&1 || true
     systemctl reload nginx >/dev/null 2>&1 || true
+    systemctl stop telemt-panel >/dev/null 2>&1 || true
+    systemctl disable telemt-panel >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/telemt-panel*.service >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    rm -rf /etc/telemt-panel /var/lib/telemt-panel >/dev/null 2>&1 || true
+    rm -f /usr/local/bin/telemt-panel /etc/sudoers.d/telemt-panel >/dev/null 2>&1 || true
     rm -rf /etc/telemt /opt/mtpr-simple /var/lib/telemt >/dev/null 2>&1 || true
     rm -f /usr/local/bin/telemt /usr/local/bin/mekopr /usr/local/bin/meko >/dev/null 2>&1 || true
     [[ -n "$saved_port" ]] && ufw delete allow "${saved_port}/tcp" >/dev/null 2>&1 || true
@@ -722,6 +848,23 @@ show_mtproto_summary() {
         echo -e "  ${Y}Ссылки:${NC}     не удалось извлечь из лога (${LOG})"
     fi
     echo -e "  ${Y}Управление:${NC} sudo mekopr"
+    echo -e "${C}============================================${NC}"
+}
+
+
+show_telemt_panel_summary() {
+    [[ "$INSTALL_MTPROTO" -eq 1 ]] || return 0
+    echo -e "${C}============================================${NC}"
+    if [[ "$TELEMT_PANEL_FAILED" -eq 1 ]]; then
+        echo -e "  ${R}Telemt Panel: ошибка установки/настройки (см. ${LOG})${NC}"
+    else
+        echo -e "  ${G}Telemt Panel (управление Telemt) установлена${NC}"
+    fi
+    echo -e "  ${C}URL:${NC}        https://${MTPROTO_WEB_HOST}${TELEMT_PANEL_BASE_PATH}/"
+    echo -e "  ${C}Логин:${NC}      ${TELEMT_PANEL_ADMIN_USER}"
+    echo -e "  ${C}Пароль:${NC}     ${TELEMT_PANEL_ADMIN_PASS}"
+    echo -e "  ${C}Локально:${NC}   http://127.0.0.1:${TELEMT_PANEL_PORT}${TELEMT_PANEL_BASE_PATH}/"
+    echo -e "  ${Y}Возможности:${NC} пользователи, квоты, ссылки/QR, конфиг и журналы Telemt"
     echo -e "${C}============================================${NC}"
 }
 
@@ -1976,11 +2119,13 @@ CMD
     write_nginx_config
     if [[ "$INSTALL_MTPROTO" -eq 1 ]]; then
         install_mtproto_meko || true
+        install_telemt_panel || true
     fi
-    # Весь итоговый вывод (3x-ui, olcRTC, MTProto) — одним блоком в конце.
+    # Весь итоговый вывод (3x-ui, olcRTC, MTProto, Telemt Panel) — одним блоком в конце.
     show_3xui_summary
     show_olcrtc_summary
     show_mtproto_summary
+    show_telemt_panel_summary
     echo -e "${C}Нажмите Enter для выхода...${NC}"
     read -r || true
 }
