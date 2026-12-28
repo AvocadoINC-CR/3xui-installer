@@ -198,7 +198,7 @@ sudo 3xui-installer --uninstall
 - 3x-ui, сервис и данные
 - OlConnect_manager (olcRTC): бинарники, systemd-юниты, конфиги/ключи и сервисы
 - MTProto MEKO (`telemt`): сервис, конфиги `/etc/telemt`, `/opt/mtpr-simple`, WEB-конфиг Nginx и правило UFW
-- Telemt Panel: сервис `telemt-panel`, бинарник, конфиг `/etc/telemt-panel`, данные `/var/lib/telemt-panel`, snippet `/etc/nginx/conf.d/telemt-panel-location.conf`
+- Telemt Panel: сервис `telemt-panel`, бинарник, конфиг `/etc/telemt-panel`, данные `/var/lib/telemt-panel`, snippet `/etc/nginx/telemt-panel-location.inc`
 - конфиги Nginx, созданные установщиком
 - сертификаты, созданные установщиком
 - маскировочный сайт
@@ -213,7 +213,7 @@ sudo 3xui-installer --uninstall
 |---|---|
 | `/etc/nginx/sites-enabled/3xui-main.conf` | Nginx-конфиг панели/подписки/прокси-путей (`default_server` на 443) |
 | `/etc/nginx/conf.d/telemt-web.conf` | Nginx-vhost WEB MTProto (при совместной установке с 3x-ui) |
-| `/etc/nginx/conf.d/telemt-panel-location.conf` | Nginx-блок `/panel/` для Telemt Panel |
+| `/etc/nginx/telemt-panel-location.inc` | Nginx-блок `/panel/` для Telemt Panel (включается внутрь `server {}`) |
 | `/etc/telemt-panel/config.toml` | Конфиг веб-панели Telemt Panel |
 | `/var/www/3xui-mask/` | Маскировочный сайт |
 | `/root/cert/` | Сертификаты, созданные установщиком |

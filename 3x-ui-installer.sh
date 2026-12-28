@@ -166,7 +166,7 @@ TELEMT_PANEL_PORT=""
 TELEMT_PANEL_ADMIN_USER="admin"
 TELEMT_PANEL_ADMIN_PASS=""
 TELEMT_PANEL_FAILED=0
-TELEMT_PANEL_LOC_CONF="/etc/nginx/conf.d/telemt-panel-location.conf"
+TELEMT_PANEL_LOC_CONF="/etc/nginx/telemt-panel-location.inc"
 
 pub_host=""
 
@@ -339,6 +339,8 @@ flag_from_country_code() {
 
 # ── 1. Установка зависимостей ───────────────────────────────────────────────
 install_base() {
+    # Убираем битый snippet из предыдущей версии (conf.d/*.conf подключается на уровне http).
+    rm -f /etc/nginx/conf.d/telemt-panel-location.conf >/dev/null 2>&1 || true
     stage "Обновление пакетов"
     apt-get update -qq >/dev/null 2>&1 || true
     apt-get install -y -qq curl wget openssl sqlite3 nginx ufw fail2ban python3 qrencode >/dev/null 2>&1 || true
@@ -761,6 +763,10 @@ install_telemt_panel() {
         systemctl restart telemt-panel >/dev/null 2>&1 || true
     fi
 
+    # conf.d/*.conf подключается nginx на уровне http, где location недопустим,
+    # поэтому snippet лежит вне conf.d и включается только внутрь server {}.
+    # Удаляем возможный старый битый файл из предыдущей версии установщика.
+    rm -f /etc/nginx/conf.d/telemt-panel-location.conf >/dev/null 2>&1 || true
     cat > "$TELEMT_PANEL_LOC_CONF" <<PNGEOF
 location = ${TELEMT_PANEL_BASE_PATH} { return 308 ${TELEMT_PANEL_BASE_PATH}/; }
 location ^~ ${TELEMT_PANEL_BASE_PATH}/ {
@@ -782,7 +788,7 @@ PNGEOF
         fi
     done
     if [[ -n "$web_conf" ]]; then
-        if ! grep -q 'telemt-panel-location.conf' "$web_conf" 2>/dev/null; then
+        if ! grep -q 'telemt-panel-location' "$web_conf" 2>/dev/null; then
             sed -i "0,/^server {/s#^server {#server {\n    include ${TELEMT_PANEL_LOC_CONF};#" "$web_conf"
         fi
         if nginx -t >>"$LOG" 2>&1; then
@@ -810,9 +816,9 @@ uninstall_mtproto_meko() {
         rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-available/default >/dev/null 2>&1 || true
     fi
     for f in /etc/nginx/sites-available/default /etc/nginx/conf.d/telemt-web.conf; do
-        [[ -f "$f" ]] && sed -i '/telemt-panel-location.conf/d' "$f" >/dev/null 2>&1 || true
+        [[ -f "$f" ]] && sed -i '/telemt-panel-location/d' "$f" >/dev/null 2>&1 || true
     done
-    rm -f /etc/nginx/conf.d/telemt-web.conf "$TELEMT_PANEL_LOC_CONF" >/dev/null 2>&1 || true
+    rm -f /etc/nginx/conf.d/telemt-web.conf "$TELEMT_PANEL_LOC_CONF" /etc/nginx/conf.d/telemt-panel-location.conf >/dev/null 2>&1 || true
     systemctl reload nginx >/dev/null 2>&1 || true
     systemctl stop telemt-panel >/dev/null 2>&1 || true
     systemctl disable telemt-panel >/dev/null 2>&1 || true
