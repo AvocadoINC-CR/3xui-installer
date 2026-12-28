@@ -176,10 +176,10 @@ restart_x_ui() {
 }
 
 # ── Вспомогательные функции ─────────────────────────────────────────────────
-log()  { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG"; }
-info() { echo -e "${G}[OK]${NC} $1"; log "INFO: $1"; }
-warn() { echo -e "${Y}[!]${NC}  $1"; log "WARN: $1"; }
-err()  { echo -e "${R}[✗]${NC}  $1"; log "ERR: $1"; }
+log()  { echo -e "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG"; }
+info() { echo -e "${G}[OK]${NC} $1" >&2; log "INFO: $1"; }
+warn() { echo -e "${Y}[!]${NC}  $1" >&2; log "WARN: $1"; }
+err()  { echo -e "${R}[✗]${NC}  $1" >&2; log "ERR: $1"; }
 step() { echo -e "\n${C}══════════════════════════════════${NC}\n${C} $1${NC}\n${C}════════════════════════════════${NC}"; log "=== $1 ==="; }
 
 # Простая функция-обертка для скрытых этапов (полная заглушка)
@@ -614,7 +614,10 @@ install_mtproto_meko() {
     fi
 
     # Проверка конфликтов портов с учётом уже выбранных/занятых портов всех компонентов.
-    avoid_port="${RESERVED_PORTS},${NGINX_PORT:-443},${PANEL_PORT:-2096},${SUB_PORT:-2097}"
+    # 9443 зарезервирован именно под MEKO — исключаем его из списка чужих портов,
+    # иначе собственный порт по умолчанию всегда считался бы конфликтом.
+    avoid_port=$(echo "${RESERVED_PORTS}" | tr ',' '\n' | grep -v '^9443$' | paste -sd, -)
+    avoid_port="${avoid_port},${NGINX_PORT:-443},${PANEL_PORT:-2096},${SUB_PORT:-2097}"
     [[ -n "${OLCRTC_ADMIN_PORT_DETECTED:-}" ]] && avoid_port="${avoid_port},${OLCRTC_ADMIN_PORT_DETECTED}"
     [[ -n "${OLCRTC_SUB_PORT_DETECTED:-}" ]] && avoid_port="${avoid_port},${OLCRTC_SUB_PORT_DETECTED}"
     MTPROTO_PORT=$(pick_mtproto_port "$desired_port" "$avoid_port") || {
@@ -623,6 +626,11 @@ install_mtproto_meko() {
         MTPROTO_FAILED=1
         return 1
     }
+    if [[ ! "$MTPROTO_PORT" =~ ^[0-9]+$ ]]; then
+        err "Не удалось корректно определить порт MTProto: ${MTPROTO_PORT}"
+        MTPROTO_FAILED=1
+        return 1
+    fi
     if [[ "$MTPROTO_PORT" != "$desired_port" ]]; then
         warn "Для MTProto выбран порт ${MTPROTO_PORT} вместо ${desired_port}"
     fi
@@ -1686,8 +1694,8 @@ configure_panel_role() {
     fi
 }
 
-# ── 9. Финальная настройка и вывод ─────────────────────────────────────────
-write_nginx_and_display() {
+# ── 9. Финальная настройка Nginx и итоговый вывод ──────────────────────────
+write_nginx_config() {
     [[ "$INSTALL_3XUI" -eq 0 ]] && return 0
     stage "Финальная настройка Nginx"
     local wbp_clean="/${WBP}/"
@@ -1757,6 +1765,10 @@ NGINXEOF
         nginx -t 2>&1 | tail -n 10 || true
     fi
     restart_x_ui
+}
+
+show_3xui_summary() {
+    [[ "$INSTALL_3XUI" -eq 1 ]] || return 0
     local proto_scheme="https"
     local panel_url sub_url
     local panel_path="/${WBP}/"
@@ -1959,10 +1971,12 @@ CMD
         fi
     }
     save_installer
-    write_nginx_and_display
+    write_nginx_config
     if [[ "$INSTALL_MTPROTO" -eq 1 ]]; then
         install_mtproto_meko || true
     fi
+    # Весь итоговый вывод (3x-ui, olcRTC, MTProto) — одним блоком в конце.
+    show_3xui_summary
     show_olcrtc_summary
     show_mtproto_summary
     echo -e "${C}Нажмите Enter для выхода...${NC}"
