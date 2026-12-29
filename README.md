@@ -1,4 +1,4 @@
-# Lotus Universal Door Installer (LUDI)
+# Lotus Universal Door Installer (LUDI) — test
 
 <p align="center">
   <img src="assets/ludi-logo.jpg" alt="LUDI — Lotus Universal Door Installer" width="480">
@@ -43,8 +43,10 @@
 ## Быстрая установка
 
 ```bash
-sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/main/ludi.sh)"
+sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/test/ludi.sh)"
 ```
+
+> Это **ветка `test`**: команда выше ставит тестовую версию `4.0.0-test` с каскадным режимом. Для стабильной версии из `main` используйте `https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/main/ludi.sh`.
 
 После установки в системе доступна команда `ludi`:
 
@@ -152,7 +154,8 @@ sudo ludi --cascade add-entry # зарегистрировать дополни�
 ```
 
 При `add`:
-- на EU по SSH копируется ключ LUDI, при необходимости ставится выбранная комбинация из меню `1–7`, создаётся **один служебный VLESS-inbound** (доступ только с IP RU) и ограничивается панель (RU + опционально ваш IP);
+- на EU по SSH копируется ключ LUDI, при необходимости ставится выбранная комбинация из меню `1–7`, создаётся **один служебный VLESS-inbound** (доступ только с IP RU);
+- **доступ к панели EU выбирается при добавлении**: `1) только с RU-сервера` (по умолчанию, минимальный отсвет), `2) с любого IP`, `3) с RU + одного дополнительного IP`. Выбор сохраняется в `exits.conf` и переприменяется командами `sync` / `restrict`; ограничение работает на уровне `443` в UFW (через неё проксируется панель);
 - составы **без 3x-ui** (пункты `5–7`) регистрируются в `/etc/ludi/cascade/standalone.conf` как отдельные серверы и **не становятся** каскадными выходами;
 - на RU создаются инбаунды вида `🇫🇷 REALITY-Vision`, `🇩🇪 Hysteria2`, … (все адреса в ссылках — RU), один клиент `omega` с общим `subId`, outbound'ы и правила маршрутизации `inboundTag → EU-выход`. Правило `Block Ads` сохраняет приоритет над каскадными правилами.
 

@@ -26,7 +26,7 @@ show_start() {
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠳⣦⣤⣠⣤⣴⠶⠟⠋⠁⠀⠀⠀⠀⠈⠉⠉⠉⠉⠉⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀
                                                
             🪷 Lotus Universal Door Installer 🪷             
-                         LUDI v4.0.0
+                         LUDI v4.0.0-test
                3x-ui + olcRTC + MTProto (MEKO)            
                     Автоматическая установка   
                                               
@@ -128,8 +128,8 @@ reserve_port_plan() {
 
 # ── Глобальные переменные ──────────────────────────────────────────────────
 # Lotus Universal Door Installer (LUDI) — с алиасами для старых имён.
-LUDI_VERSION="4.0.0"
-LUDI_REPO_URL="https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/main/ludi.sh"
+LUDI_VERSION="4.0.0-test"
+LUDI_REPO_URL="https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/test/ludi.sh"
 LUDI_BIN="/usr/local/bin/ludi"
 LUDI_SH="/usr/local/bin/ludi.sh"
 LUDI_STATE_DIR="/etc/ludi"
@@ -2166,7 +2166,7 @@ ENVEOF
 
 # ── Каскад RU → EU: состояние, SSH и управление выходами ────────────────────
 # Формат exits.conf (| Разделитель, одна строка на выход):
-#   id|country|label|host|ssh_user|ssh_port|service_port|service_proto|service_secret|combo|panel_port|enabled|entry_id|protocols
+#   id|country|label|host|ssh_user|ssh_port|service_port|service_proto|service_secret|combo|panel_port|enabled|entry_id|protocols|panel_access (ru|any|ip:<addr>)
 # Формат entries.conf (одна строка на RU-вход, заложено под несколько RU):
 #   entry_id|host|public_ip|created_at
 # Формат standalone.conf (EU без 3x-ui, не является каскадным выходом):
@@ -2326,13 +2326,37 @@ cascade_eu_del_service_inbound() {
          systemctl restart x-ui >/dev/null 2>&1 || true" >>"$LOG" 2>&1 || true
 }
 
-# Разрешение панели EU админу (RU-вход всегда имеет доступ к служебному inbound).
-cascade_eu_restrict_panel() {
-    local host="$1" port="$2" user="$3" entry_ip="$4" admin_ip="$5" panel_port="$6"
-    [[ -n "$panel_port" ]] || return 0
-    cascade_ssh "$host" "$port" "$user" "" \
-        "ufw allow from ${entry_ip} to any port ${panel_port} proto tcp >/dev/null 2>&1 || true; \
-         if [ -n '${admin_ip}' ]; then ufw allow from ${admin_ip} to any port ${panel_port} proto tcp >/dev/null 2>&1 || true; fi" >>"$LOG" 2>&1 || true
+# Уровень доступа к панели EU (панель проксируется nginx на 443, поэтому
+# ограничивается 443 в UFW; служебный inbound открыт только с RU отдельно).
+# access: "ru" | "any" | "ip:<адрес>"
+cascade_eu_set_panel_access() {
+    local host="$1" port="$2" user="$3" entry_ip="$4" access="${5:-ru}" panel_port="${6:-}"
+    local cmd="ufw delete allow 443/tcp >/dev/null 2>&1 || true; \
+ufw delete allow from ${entry_ip} to any port 443 proto tcp >/dev/null 2>&1 || true; \
+ufw delete allow from any to any port 443 proto tcp >/dev/null 2>&1 || true"
+    case "$access" in
+        any)
+            cmd+="; ufw allow 443/tcp >/dev/null 2>&1 || true" ;;
+        ip:*)
+            local extra_ip="${access#ip:}"
+            cmd+="; ufw allow from ${entry_ip} to any port 443 proto tcp >/dev/null 2>&1 || true"
+            [[ -n "$extra_ip" ]] && cmd+="; ufw allow from ${extra_ip} to any port 443 proto tcp >/dev/null 2>&1 || true" ;;
+        *)
+            cmd+="; ufw allow from ${entry_ip} to any port 443 proto tcp >/dev/null 2>&1 || true" ;;
+    esac
+    # Если webListen открыт напрямую, ограничиваем и порт панели.
+    if [[ -n "$panel_port" ]]; then
+        cmd+="; ufw delete allow ${panel_port}/tcp >/dev/null 2>&1 || true"
+        case "$access" in
+            any) cmd+="; ufw allow ${panel_port}/tcp >/dev/null 2>&1 || true" ;;
+            ip:*)
+                local extra_ip2="${access#ip:}"
+                cmd+="; ufw allow from ${entry_ip} to any port ${panel_port} proto tcp >/dev/null 2>&1 || true"
+                [[ -n "$extra_ip2" ]] && cmd+="; ufw allow from ${extra_ip2} to any port ${panel_port} proto tcp >/dev/null 2>&1 || true" ;;
+            *) cmd+="; ufw allow from ${entry_ip} to any port ${panel_port} proto tcp >/dev/null 2>&1 || true" ;;
+        esac
+    fi
+    cascade_ssh "$host" "$port" "$user" "" "$cmd" >>"$LOG" 2>&1 || true
 }
 
 cascade_next_id() {
@@ -2724,7 +2748,7 @@ cascade_cli() {
             fi
             ;;
         add)
-            local host ssh_port ssh_user pass combo admin_ip cc flag label eid id
+            local host ssh_port ssh_user pass combo pa extra_ip access cc flag label eid id
             local answers_file svc_info svc_port svc_uuid protocols panel_port
             host=$(ask "IP или домен EU-сервера: " "")
             [[ -z "$host" ]] && { err "Хост не указан"; return 1; }
@@ -2735,7 +2759,16 @@ cascade_cli() {
             echo "" >&2
             combo=$(ask "Состав на EU [1-7, по умолчанию 4]: " "4")
             cascade_combo_has_xui "$combo" || info "Состав без 3x-ui не сможет быть каскадным выходом"
-            admin_ip=$(ask "Ваш IP для доступа к панели EU (пусто = только с RU): " "")
+            echo -e "${C}Доступ к панели EU:${NC}"
+            echo "  1) только с RU-сервера (минимальный отсвет)"
+            echo "  2) с любого IP"
+            echo "  3) с RU + одного дополнительного IP"
+            pa=$(ask "Выбор [1-3, по умолчанию 1]: " "1")
+            case "$pa" in
+                2) access="any" ;;
+                3) extra_ip=$(ask "Дополнительный IP: " ""); access="ip:${extra_ip}" ;;
+                *) access="ru" ;;
+            esac
             cascade_bootstrap_key "$host" "$ssh_port" "$ssh_user" "$pass" || { err "Не удалось скопировать SSH-ключ на ${host}"; return 1; }
             cascade_ssh "$host" "$ssh_port" "$ssh_user" "" "true" || { err "SSH недоступен: ${host}"; return 1; }
             cc=$(cascade_ssh "$host" "$ssh_port" "$ssh_user" "" \
@@ -2761,8 +2794,8 @@ cascade_cli() {
             svc_info=$(cascade_eu_add_service_inbound "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "ludi-cascade-${LUDI_ENTRY_ID}") || { err "Не удалось создать служебный inbound на ${host}"; return 1; }
             svc_port="${svc_info%%|*}"; svc_uuid="${svc_info##*|}"
             panel_port=$(cascade_ssh "$host" "$ssh_port" "$ssh_user" "" "sqlite3 /etc/x-ui/x-ui.db \"SELECT value FROM settings WHERE key='webPort' LIMIT 1;\" 2>/dev/null | tr -dc '0-9'" 2>/dev/null || true)
-            cascade_eu_restrict_panel "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "$admin_ip" "$panel_port"
-            echo "${id}|${cc}|${label}|${host}|${ssh_user}|${ssh_port}|${svc_port}|vless|${svc_uuid}|$(cascade_combo_label "$combo")|${panel_port}|1|${LUDI_ENTRY_ID}|${protocols}" >> "$CASCADE_EXITS_CONF"
+            cascade_eu_set_panel_access "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "$access" "$panel_port"
+            echo "${id}|${cc}|${label}|${host}|${ssh_user}|${ssh_port}|${svc_port}|vless|${svc_uuid}|$(cascade_combo_label "$combo")|${panel_port}|1|${LUDI_ENTRY_ID}|${protocols}|${access}" >> "$CASCADE_EXITS_CONF"
             info "Выход ${flag} ${label} (${host}) добавлен, служебный порт ${svc_port}"
             cascade_rebuild_master || return 1
             ;;
@@ -2774,7 +2807,7 @@ cascade_cli() {
             confirm=$(ask "Удалить выход ${eid}? [y/N]: " "n")
             [[ "${confirm,,}" =~ ^(y|yes|д|да)$ ]] || { info "Отменено"; return 0; }
             local host ssh_port ssh_user svc_port entry_id
-            IFS='|' read -r _id _cc _label host ssh_user ssh_port svc_port _sp _sec _combo _pp _en entry_id _protos <<< "$line"
+            IFS='|' read -r _id _cc _label host ssh_user ssh_port svc_port _sp _sec _combo _pp _en entry_id _protos _access <<< "$line"
             cascade_ufw_remove_exit "$eid"
             grep -vE "^${eid}\|" "$CASCADE_EXITS_CONF" > "${CASCADE_EXITS_CONF}.tmp" 2>/dev/null || true
             mv -f "${CASCADE_EXITS_CONF}.tmp" "$CASCADE_EXITS_CONF" 2>/dev/null || true
@@ -2790,12 +2823,12 @@ cascade_cli() {
             cascade_rebuild_master
             ;;
         restrict)
-            local line host ssh_port ssh_user panel_port
-            while IFS='|' read -r _id _cc _label host ssh_user ssh_port _svc _sp _sec _combo panel_port _en _entry _protos; do
+            local line host ssh_port ssh_user panel_port access
+            while IFS='|' read -r _id _cc _label host ssh_user ssh_port _svc _sp _sec _combo panel_port _en _entry _protos access; do
                 [[ -z "$host" ]] && continue
                 cascade_ssh "$host" "$ssh_port" "$ssh_user" "" "true" >/dev/null 2>&1 || { warn "SSH недоступен: ${host}"; continue; }
-                cascade_eu_restrict_panel "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "" "$panel_port"
-                info "Правила обновлены: ${host}"
+                cascade_eu_set_panel_access "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "${access:-ru}" "$panel_port"
+                info "Правила доступа (${access:-ru}) обновлены: ${host}"
             done < "$CASCADE_EXITS_CONF"
             ;;
         *)
