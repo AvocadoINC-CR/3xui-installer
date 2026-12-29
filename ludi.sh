@@ -2166,7 +2166,7 @@ ENVEOF
 
 # ── Каскад RU → EU: состояние, SSH и управление выходами ────────────────────
 # Формат exits.conf (| Разделитель, одна строка на выход):
-#   id|country|label|host|ssh_user|ssh_port|service_port|service_proto|service_secret|combo|panel_port|enabled|entry_id|protocols|panel_access (ru|any|ip:<addr>)
+#   id|country|label|host|ssh_user|ssh_port|service_port|service_proto|service_secret|combo|panel_port|enabled|entry_id|protocols|panel_access (ru|any|ip:<addr>)|node_id (- если не добавлен как узел)
 # Формат entries.conf (одна строка на RU-вход, заложено под несколько RU):
 #   entry_id|host|public_ip|created_at
 # Формат standalone.conf (EU без 3x-ui, не является каскадным выходом):
@@ -2721,6 +2721,137 @@ PY
 )
 }
 
+# API-токен master-панели (admin) для управления узлами через /panel/api/nodes/*.
+cascade_master_api_token() {
+    python3 - <<'PY'
+import hashlib, secrets, sqlite3, subprocess, sys, time
+name = "ludi-cascade-master"
+tok = ""
+try:
+    out = subprocess.check_output(["/usr/local/x-ui/x-ui", "setting", "-getApiToken", "-tokenName=" + name, "-tokenScope=admin"], stderr=subprocess.DEVNULL, timeout=10).decode("utf-8", "replace")
+    for line in out.splitlines():
+        if line.lower().startswith("apitoken:"):
+            tok = line.split(":", 1)[1].strip()
+except Exception:
+    pass
+if not tok:
+    tok = secrets.token_hex(24)
+    h = hashlib.sha256(tok.encode()).hexdigest()
+    con = sqlite3.connect("/etc/x-ui/x-ui.db")
+    con.execute("CREATE TABLE IF NOT EXISTS api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, token TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT 'admin', expires_at INTEGER NOT NULL DEFAULT 0)")
+    con.execute("DELETE FROM api_tokens WHERE name=?", (name,))
+    con.execute("INSERT INTO api_tokens (name,token,enabled,created_at,scope,expires_at) VALUES (?,?,1,?,'admin',0)", (name, h, int(time.time())))
+    con.commit()
+    con.close()
+print(tok)
+PY
+}
+
+# API-токен admin на удалённом EU (по SSH).
+cascade_remote_api_token() {
+    local host="$1" port="$2" user="$3" name="$4" py b64
+    py=$(cat <<'PYEOF'
+import base64, hashlib, secrets, sqlite3, subprocess, sys, time
+name = sys.argv[1]
+tok = ""
+try:
+    out = subprocess.check_output(["/usr/local/x-ui/x-ui", "setting", "-getApiToken", "-tokenName=" + name, "-tokenScope=admin"], stderr=subprocess.DEVNULL, timeout=10).decode("utf-8", "replace")
+    for line in out.splitlines():
+        if line.lower().startswith("apitoken:"):
+            tok = line.split(":", 1)[1].strip()
+except Exception:
+    pass
+if not tok:
+    tok = secrets.token_hex(24)
+    h = hashlib.sha256(tok.encode()).hexdigest()
+    con = sqlite3.connect("/etc/x-ui/x-ui.db")
+    con.execute("CREATE TABLE IF NOT EXISTS api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, token TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT 'admin', expires_at INTEGER NOT NULL DEFAULT 0)")
+    con.execute("DELETE FROM api_tokens WHERE name=?", (name,))
+    con.execute("INSERT INTO api_tokens (name,token,enabled,created_at,scope,expires_at) VALUES (?,?,1,?,'admin',0)", (name, h, int(time.time())))
+    con.commit()
+    con.close()
+print(tok)
+PYEOF
+)
+    b64=$(printf '%s' "$py" | base64 -w0)
+    cascade_ssh "$host" "$port" "$user" "" \
+        "python3 -c \"import base64;exec(base64.b64decode('${b64}').decode())\" ${name}" 2>/dev/null | tail -n1
+}
+
+# Скрыть все инбаунды, принадлежащие узлам, из клиентской подписки:
+# клиенты должны видеть только RU-инбаунды каскада.
+cascade_hide_node_inbounds() {
+    python3 - "$XUI_DB" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+cols = [r[1] for r in con.execute("PRAGMA table_info(inbounds)")]
+if "exclude_from_sub" not in cols:
+    con.execute("ALTER TABLE inbounds ADD COLUMN exclude_from_sub INTEGER NOT NULL DEFAULT 0")
+con.execute("UPDATE inbounds SET exclude_from_sub=1 WHERE node_id IS NOT NULL")
+con.commit()
+con.close()
+PY
+    systemctl restart x-ui >/dev/null 2>&1 || true
+    sleep 2
+}
+
+# Добавить EU в мастер-панель как узел. Выводит node_id.
+cascade_node_add() {
+    local host="$1" ssh_port="$2" user="$3" label="$4" country="$5" panel_port="$6"
+    local master_token eu_token scheme wbp payload resp node_id
+    master_token=$(cascade_master_api_token)
+    [[ -n "$master_token" ]] || { err "Не удалось получить API-токен мастер-панели"; return 1; }
+    eu_token=$(cascade_remote_api_token "$host" "$ssh_port" "$user" "ludi-cascade-eu") || true
+    [[ -n "$eu_token" ]] || { err "Не удалось получить API-токен панели EU ${host}"; return 1; }
+    scheme=$(cascade_ssh "$host" "$ssh_port" "$user" "" \
+        "sqlite3 /etc/x-ui/x-ui.db \"SELECT value FROM settings WHERE key='webCertFile' LIMIT 1;\" 2>/dev/null | grep -q . && echo https || echo http" 2>/dev/null || echo http)
+    wbp=$(cascade_ssh "$host" "$ssh_port" "$user" "" \
+        "sqlite3 /etc/x-ui/x-ui.db \"SELECT value FROM settings WHERE key='webBasePath' LIMIT 1;\" 2>/dev/null | tr -d '[:space:]'" 2>/dev/null || true)
+    [[ "$wbp" == /* ]] || wbp="/${wbp}/"
+    [[ "$wbp" == */ ]] || wbp="${wbp}/"
+    # Собираем JSON безопасно через python (без ручного экранирования кавычек)
+    payload=$(NODE_NAME="${label}" NODE_SCHEME="$scheme" NODE_HOST="$host" NODE_PORT="$panel_port" \
+        NODE_WBP="$wbp" NODE_TOKEN="$eu_token" python3 - <<'PY'
+import json, os
+print(json.dumps({
+  "name": os.environ["NODE_NAME"], "scheme": os.environ["NODE_SCHEME"],
+  "address": os.environ["NODE_HOST"], "port": int(os.environ["NODE_PORT"]),
+  "basePath": os.environ["NODE_WBP"], "apiToken": os.environ["NODE_TOKEN"],
+  "enable": True, "allowPrivateAddress": True
+}))
+PY
+)
+    local api_url wbp_clean="/${WBP}/"
+    wbp_clean=$(echo "$wbp_clean" | sed 's#//*#/#g')
+    api_url="http://127.0.0.1:${PANEL_PORT}${wbp_clean}api/nodes/add"
+    resp=$(curl -fsS --max-time 15 -X POST -H "Authorization: Bearer ${master_token}" \
+        -H "Content-Type: application/json" -d "$payload" "$api_url" 2>>"$LOG" || true)
+    node_id=$(printf '%s' "$resp" | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin); print(d.get("obj",{}).get("id", d.get("id","")) if isinstance(d,dict) else "")
+except Exception: pass' 2>/dev/null || true)
+    if [[ ! "$node_id" =~ ^[0-9]+$ ]]; then
+        warn "Не удалось добавить EU ${host} как узел мастер-панели (ответ: ${resp:0:180})"
+        return 1
+    fi
+    cascade_hide_node_inbounds
+    info "EU ${host} добавлен в мастер-панель как узел #${node_id} (инбаунды узла скрыты из подписки)"
+    echo "$node_id"
+}
+
+cascade_node_del() {
+    local node_id="$1" master_token resp
+    [[ "$node_id" =~ ^[0-9]+$ ]] || return 0
+    master_token=$(cascade_master_api_token)
+    [[ -n "$master_token" ]] || return 1
+    local wbp_clean="/${WBP}/"
+    wbp_clean=$(echo "$wbp_clean" | sed 's#//*#/#g')
+    resp=$(curl -fsS --max-time 15 -X POST -H "Authorization: Bearer ${master_token}" \
+        "http://127.0.0.1:${PANEL_PORT}${wbp_clean}api/nodes/del/${node_id}" 2>>"$LOG" || true)
+    cascade_hide_node_inbounds
+    info "Узел #${node_id} удалён из мастер-панели"
+}
+
 cascade_cli() {
     check_root
     cascade_load_entry || return 1
@@ -2749,7 +2880,7 @@ cascade_cli() {
             ;;
         add)
             local host ssh_port ssh_user pass combo pa extra_ip access cc flag label eid id
-            local answers_file svc_info svc_port svc_uuid protocols panel_port
+            local answers_file svc_info svc_port svc_uuid protocols panel_port node_ans node_id
             host=$(ask "IP или домен EU-сервера: " "")
             [[ -z "$host" ]] && { err "Хост не указан"; return 1; }
             ssh_port=$(ask "SSH порт [22]: " "22")
@@ -2791,11 +2922,16 @@ cascade_cli() {
             rm -f "$answers_file"
             cascade_ssh "$host" "$ssh_port" "$ssh_user" "" "test -f /etc/x-ui/x-ui.db" || { err "3x-ui не найден на ${host}"; return 1; }
             protocols=$(ask "Протоколы для этого выхода (all или список через запятую: reality,hy2,xhttp,vlessws,trojan,vmess,ss,tuic) [all]: " "all")
+            node_ans=$(ask "Добавить EU в мастер-панель как узел (обновления/рестарт/статистика)? [y/N]: " "n")
             svc_info=$(cascade_eu_add_service_inbound "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "ludi-cascade-${LUDI_ENTRY_ID}") || { err "Не удалось создать служебный inbound на ${host}"; return 1; }
             svc_port="${svc_info%%|*}"; svc_uuid="${svc_info##*|}"
             panel_port=$(cascade_ssh "$host" "$ssh_port" "$ssh_user" "" "sqlite3 /etc/x-ui/x-ui.db \"SELECT value FROM settings WHERE key='webPort' LIMIT 1;\" 2>/dev/null | tr -dc '0-9'" 2>/dev/null || true)
             cascade_eu_set_panel_access "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "$access" "$panel_port"
-            echo "${id}|${cc}|${label}|${host}|${ssh_user}|${ssh_port}|${svc_port}|vless|${svc_uuid}|$(cascade_combo_label "$combo")|${panel_port}|1|${LUDI_ENTRY_ID}|${protocols}|${access}" >> "$CASCADE_EXITS_CONF"
+            node_id="-"
+            if [[ "${node_ans,,}" =~ ^(y|yes|д|да)$ ]]; then
+                node_id=$(cascade_node_add "$host" "$ssh_port" "$ssh_user" "$label" "$cc" "$panel_port") || node_id="-"
+            fi
+            echo "${id}|${cc}|${label}|${host}|${ssh_user}|${ssh_port}|${svc_port}|vless|${svc_uuid}|$(cascade_combo_label "$combo")|${panel_port}|1|${LUDI_ENTRY_ID}|${protocols}|${access}|${node_id}" >> "$CASCADE_EXITS_CONF"
             info "Выход ${flag} ${label} (${host}) добавлен, служебный порт ${svc_port}"
             cascade_rebuild_master || return 1
             ;;
@@ -2806,8 +2942,8 @@ cascade_cli() {
             [[ -z "$line" ]] && { err "Выход ${eid} не найден"; return 1; }
             confirm=$(ask "Удалить выход ${eid}? [y/N]: " "n")
             [[ "${confirm,,}" =~ ^(y|yes|д|да)$ ]] || { info "Отменено"; return 0; }
-            local host ssh_port ssh_user svc_port entry_id
-            IFS='|' read -r _id _cc _label host ssh_user ssh_port svc_port _sp _sec _combo _pp _en entry_id _protos _access <<< "$line"
+            local host ssh_port ssh_user svc_port entry_id node_id
+            IFS='|' read -r _id _cc _label host ssh_user ssh_port svc_port _sp _sec _combo _pp _en entry_id _protos _access node_id <<< "$line"
             cascade_ufw_remove_exit "$eid"
             grep -vE "^${eid}\|" "$CASCADE_EXITS_CONF" > "${CASCADE_EXITS_CONF}.tmp" 2>/dev/null || true
             mv -f "${CASCADE_EXITS_CONF}.tmp" "$CASCADE_EXITS_CONF" 2>/dev/null || true
@@ -2815,6 +2951,7 @@ cascade_cli() {
             if [[ "${confirm,,}" =~ ^(y|yes|д|да|)$ ]]; then
                 cascade_eu_del_service_inbound "$host" "$ssh_port" "$ssh_user" "$svc_port" "ludi-cascade-${entry_id:-${LUDI_ENTRY_ID}}" "$(get_ip)" || true
             fi
+            cascade_node_del "${node_id:--}" || true
             info "Выход ${eid} удалён"
             cascade_rebuild_master || return 1
             ;;
