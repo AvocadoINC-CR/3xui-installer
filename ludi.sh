@@ -2025,6 +2025,9 @@ show_3xui_summary() {
     echo -e "  ${C}IP сервера:${NC}  ${real_ip}"
     echo -e "  ${C}Роль панели:${NC} ${PANEL_ROLE}"
     echo -e "  ${C}Protocols:${NC}   REALITY, Hysteria2, XHTTP, VLESS-WS, Trojan-gRPC, VMess-WS, Shadowsocks, TUIC"
+    local tg_state="выключен"
+    [[ "$(sqlite3 "$XUI_DB" "SELECT value FROM settings WHERE key='tgBotEnable' LIMIT 1;" 2>/dev/null || true)" == "true" ]] && tg_state="включён (${C}sudo ludi --tg-bot off${NC} для отключения)"
+    echo -e "  ${C}Telegram-бот:${NC} ${tg_state}"
     if [[ -n "$omega_sub_url" ]]; then
         echo -e "${C}────────────────────────────────────────────${NC}"
         echo -e "  ${C}QR подписки omega:${NC}"
@@ -2101,6 +2104,7 @@ show_help() {
     echo "  (без аргументов)    установка / повторная настройка компонентов"
     echo "  --show, show        вывести итоговую сводку (пароли, ссылки, QR)"
     echo "  --cascade <cmd>     управление каскадом (add|remove|sync|list|restrict|add-entry)"
+    echo "  --tg-bot [off]      включить/отключить Telegram-бот 3x-ui"
     echo "  --uninstall         удалить установленные компоненты"
     echo "  --help              эта справка"
     echo ""
@@ -2257,6 +2261,7 @@ cascade_combo_label() {
 cascade_eu_answers() {
     local combo="$1" ans="$1"
     ans+=$'\nmaster\n\n\n\n\n'   # роль, порт панели, webBasePath, порт nginx, домен
+    ans+="n"                           # Telegram-бот (не включаем на EU по умолчанию)
     case "$combo" in
         3|4) ans+=$'\n\n\n\n' ;;  # carrier, transport, name, room_id
     esac
@@ -2975,6 +2980,59 @@ cascade_cli() {
     esac
 }
 
+# ── Telegram-бот 3x-ui (включение по желанию) ──────────────────────────────
+# Настройки хранятся в /etc/x-ui/x-ui.db (tgBotEnable/tgBotToken/tgBotChatId);
+# при старте x-ui сам поднимает бота, если tgBotEnable=true.
+configure_tg_bot() {
+    local ans="${1:-}" token="" admin_id="" bot_name=""
+    if [[ "$ans" == "off" || "$ans" == "disable" ]]; then
+        systemctl stop x-ui >/dev/null 2>&1 || true
+        sqlite3 "$XUI_DB" "INSERT INTO settings (key,value) SELECT 'tgBotEnable','false' WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='tgBotEnable'); UPDATE settings SET value='false' WHERE key='tgBotEnable';" >>"$LOG" 2>&1 || true
+        systemctl start x-ui >/dev/null 2>&1 || true
+        info "Telegram-бот 3x-ui отключён"
+        return 0
+    fi
+    if [[ -z "$ans" ]]; then
+        ans=$(ask "Включить Telegram-бот 3x-ui (уведомления/управление)? [y/N]: " "n")
+    fi
+    if [[ ! "${ans,,}" =~ ^(y|yes|д|да)$ ]]; then
+        return 0
+    fi
+    printf 'Токен бота от @BotFather (ввод скрыт): ' >&2
+    read -rs token || token=""
+    echo "" >&2
+    admin_id=$(ask "Админский Telegram ID (можно несколько через запятую): " "")
+    if [[ ! "$token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+        err "Некорректный токен бота (ожидается <id>:<secret>)"
+        return 1
+    fi
+    if [[ ! "$admin_id" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+        err "Некорректный Telegram ID (нужны цифры, несколько через запятую)"
+        return 1
+    fi
+    bot_name=$(curl -fsS --max-time 8 "https://api.telegram.org/bot${token}/getMe" 2>/dev/null \
+        | python3 -c 'import sys,json; print(json.load(sys.stdin).get("result",{}).get("username",""))' 2>/dev/null || true)
+    [[ -n "$bot_name" ]] && info "Бот проверен: @${bot_name}" || warn "Не удалось проверить токен через Telegram API — сохраняю как есть"
+
+    systemctl stop x-ui >/dev/null 2>&1 || true
+    sleep 1
+    local sql_token sql_chat
+    sql_token=${token//\'/\'\'}
+    sql_chat=${admin_id//\'/\'\'}
+    sqlite3 "$XUI_DB" "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, value TEXT);
+        INSERT INTO settings (key,value) SELECT 'tgBotEnable','true' WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='tgBotEnable');
+        UPDATE settings SET value='true' WHERE key='tgBotEnable';
+        INSERT INTO settings (key,value) SELECT 'tgBotToken','${sql_token}' WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='tgBotToken');
+        UPDATE settings SET value='${sql_token}' WHERE key='tgBotToken';
+        INSERT INTO settings (key,value) SELECT 'tgBotChatId','${sql_chat}' WHERE NOT EXISTS(SELECT 1 FROM settings WHERE key='tgBotChatId');
+        UPDATE settings SET value='${sql_chat}' WHERE key='tgBotChatId';" >>"$LOG" 2>&1 || { err "Не удалось записать настройки бота"; return 1; }
+    systemctl start x-ui >/dev/null 2>&1 || true
+    sleep 2
+    info "Telegram-бот 3x-ui включён (админ ID: ${admin_id})"
+    echo "  ${Y}Откройте чат с @${bot_name:-ваш_бот} и отправьте /start${NC}"
+    return 0
+}
+
 # ── Main ───────────────────────────────────────────────────────────────────
 main() {
     case "${1:-}" in
@@ -2988,6 +3046,11 @@ main() {
             ;;
         --cascade|cascade)
             cascade_cli "${@:2}"
+            exit $?
+            ;;
+        --tg-bot|tg-bot)
+            check_root
+            configure_tg_bot "${2:-}"
             exit $?
             ;;
         --uninstall|uninstall)
@@ -3078,6 +3141,7 @@ main() {
         fi
         install_fail2ban
         configure_panel_role
+        configure_tg_bot "${LUDI_TG_BOT_ANSWER:-}"
     fi
     if [[ "$INSTALL_OLCRTC" -eq 1 && "$INSTALL_CASCADE" -ne 1 ]]; then
         install_olcrtc || exit 1

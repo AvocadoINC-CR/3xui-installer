@@ -54,6 +54,8 @@ sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/
 sudo ludi --show        # повторно вывести итоговую сводку: пароли, ссылки, QR
 sudo ludi --uninstall   # удалить все установленные компоненты
 sudo ludi --help        # справка
+sudo ludi --tg-bot      # включить Telegram-бот 3x-ui (токен + админский ID)
+sudo ludi --tg-bot off  # отключить Telegram-бот
 ```
 
 Итоговая сводка сохраняется в `/etc/ludi/final-summary.txt` (права `0600`), ключевые параметры — в `/etc/ludi/state.env`. Лог установки — `/var/log/ludi.log`.
@@ -78,6 +80,7 @@ sudo ludi --help        # справка
 7. Порт Nginx (по умолчанию `443`)
 8. Для olcRTC: `carrier` (`jitsi`/`telemost`/`wbstream`), `transport`, имя соединения и Room ID (по желанию)
 9. Для MTProto MEKO: SNI-домен (`ozon.ru`), порт (`9443`, при конфликте подбирается свободный), WEB-домен (по умолчанию `mt.<домен>` или `mt.<IP>.nip.io`), WEB-пользователь (`hello`) и WEB-секрет (32 hex, по умолчанию генерируется)
+10. **Включить Telegram-бот 3x-ui?** — `y/N`: при `y` запрашиваются токен от `@BotFather` (ввод скрыт) и админский Telegram ID (можно несколько через запятую, узнать у `@userinfobot`)
 
 > При использовании `AUTO_ANSWERS` ответы передаются в том же порядке (по одному на строку); пустое значение = значение по умолчанию. Для неинтерактивного выбора можно задать `INSTALL_MODE` (`3xui`, `both`, `olcrtc`, `3xui+meko`, `olcrtc+meko`, `all`) или флаги `INSTALL_3XUI=1|0`, `INSTALL_OLCRTC=1|0`, `INSTALL_MTPROTO=1|0` — тогда меню пропускается.
 
@@ -93,6 +96,7 @@ sudo ludi --help        # справка
 - **ссылку подписки `omega`** и **QR-код** для быстрого импорта в клиент (Incy и др.)
 - при выборе MTProto MEKO: порт, SNI, WEB-логин/секрет и **`tg://` ссылки** для подключения;
 - при выборе MTProto MEKO: **URL, логин и пароль веб-панели Telemt Panel** (`https://<WEB-домен>/panel/`)
+- статус Telegram-бота 3x-ui (включён / выключен)
 
 QR выводится всегда — и для `master`, и для `node`.
 
@@ -127,6 +131,21 @@ QR выводится всегда — и для `master`, и для `node`.
 - ссылки `tg://proxy` и `tg://webproxy`, порт, SNI, WEB-логин/секрет и данные панели выводятся в конце установки; подробный лог — `/var/log/ludi.log`;
 - управление установленным MTProto из терминала: `sudo mekopr`;
 - MTProto MEKO **не добавляется** в подписку `omega` и не создаёт inbound в 3x-ui.
+
+---
+
+## Telegram-бот 3x-ui
+
+Встроенный бот 3x-ui включается по желанию при установке или позже командой:
+
+```bash
+sudo ludi --tg-bot      # ввести токен от @BotFather и админский ID (несколько через запятую)
+sudo ludi --tg-bot off  # отключить
+```
+
+- токен проверяется через `getMe`, сохраняется в `/etc/x-ui/x-ui.db` (`tgBotToken`, `tgBotChatId`, `tgBotEnable=true`) и **не печатается** в терминал;
+- после включения отправьте `/start` боту — доступны уведомления о трафике/входе, управление клиентами и инбаундами, бэкап;
+- админский ID можно узнать у `@userinfobot`.
 
 ---
 
