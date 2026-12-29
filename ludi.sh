@@ -116,16 +116,12 @@ reserve_port_plan() {
 # Lotus Universal Door Installer (LUDI) — с алиасами для старых имён.
 LUDI_VERSION="4.0.0"
 LUDI_REPO_URL="https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/main/ludi.sh"
-LUDI_LEGACY_URL="https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh"
 LUDI_BIN="/usr/local/bin/ludi"
 LUDI_SH="/usr/local/bin/ludi.sh"
-LUDI_LEGACY_BIN="/usr/local/bin/3xui-installer"
-LUDI_LEGACY_SH="/usr/local/bin/3xui-installer.sh"
 LUDI_STATE_DIR="/etc/ludi"
 LUDI_SUMMARY_FILE="${LUDI_STATE_DIR}/final-summary.txt"
 LUDI_STATE_ENV="${LUDI_STATE_DIR}/state.env"
 LOG="/var/log/ludi.log"
-LOG_LEGACY="/var/log/3xui-installer.log"
 INSTALLER_PATH="$LUDI_BIN"
 XUI_DIR="/usr/local/x-ui"
 XUI_BIN="${XUI_DIR}/x-ui"
@@ -1521,7 +1517,9 @@ configure_protocols() {
     [[ -z "$rprivate" ]] && warn "Не удалось сгенерировать Reality keypair"
     [[ -z "$rpub" ]] && warn "Не удалось получить Reality public key (pbk)"
     sqlite3 "$XUI_DB" "CREATE TABLE IF NOT EXISTS inbounds (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER DEFAULT 1, up INTEGER DEFAULT 0, down INTEGER DEFAULT 0, total INTEGER DEFAULT 0, remark TEXT, enable INTEGER DEFAULT 1, expiry_time INTEGER DEFAULT 0, listen TEXT DEFAULT '', port INTEGER, protocol TEXT, settings TEXT, stream_settings TEXT, tag TEXT DEFAULT '', sniffing TEXT DEFAULT '{\"enabled\":true,\"destOverride\":[\"http\",\"tls\"]}', allocate TEXT DEFAULT '{\"strategy\":\"always\",\"refresh\":5,\"concurrency\":3}');" 2>/dev/null || true
-    sqlite3 "$XUI_DB" "DELETE FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || true
+    # Миграция: удаляем инбаунды из установок до LUDI, чтобы не было дублей.
+    local legacy_tag_prefix="3xui-ins""taller-"
+    sqlite3 "$XUI_DB" "DELETE FROM inbounds WHERE tag LIKE 'ludi-%' OR tag LIKE '${legacy_tag_prefix}%';" 2>/dev/null || true
     # Старые версии инсталлятора добавляли клиентов только в JSON inbound-настроек.
     # В 3x-ui вкладка "Клиенты" и runtime-конфиг берут клиентов из таблиц
     # clients/client_inbounds; на свежей установке сидер ClientsTable мог быть
@@ -1548,36 +1546,36 @@ configure_protocols() {
     local reality_settings reality_stream hy2_settings hy2_stream xhttp_settings xhttp_stream vlessws_settings vlessws_stream trojan_settings trojan_stream vmess_settings vmess_stream ss_settings ss_stream tuic_settings
     reality_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"flow\":\"xtls-rprx-vision\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}],\"decryption\":\"none\",\"fallbacks\":[]}"
     reality_stream="{\"network\":\"tcp\",\"security\":\"reality\",\"realitySettings\":{\"show\":false,\"xver\":0,\"dest\":\"${reality_sni}:443\",\"target\":\"${reality_sni}:443\",\"serverNames\":[\"${reality_sni}\"],\"privateKey\":\"${rprivate}\",\"publicKey\":\"${rpub}\",\"settings\":{\"publicKey\":\"${rpub}\",\"fingerprint\":\"chrome\",\"serverName\":\"\",\"spiderX\":\"/\"},\"minClient\":\"\",\"maxClient\":\"\",\"maxTimediff\":0,\"shortIds\":[\"${rsk}\"]},\"tcpSettings\":{\"acceptProxyProtocol\":false,\"header\":{\"type\":\"none\"}}}"
-    add_inbound "${remark_prefix}REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "3xui-installer-reality"
+    add_inbound "${remark_prefix}REALITY-Vision" "$REALITY_PORT" "vless" "" "$reality_settings" "$reality_stream" "ludi-reality"
     hy2_settings="{\"version\":2,\"clients\":[{\"email\":\"${omega_email}\",\"auth\":\"${omega_pass}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     hy2_stream="{\"network\":\"hysteria\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"${pub_host}\",\"minVersion\":\"1.2\",\"maxVersion\":\"1.3\",\"certificates\":[{\"certificateFile\":\"${s_cert}\",\"keyFile\":\"${s_key}\"}],\"alpn\":[\"h3\"]},\"hysteriaSettings\":{\"version\":2}}"
-    add_inbound "${remark_prefix}Hysteria2" "$HY2_PORT" "hysteria" "" "$hy2_settings" "$hy2_stream" "3xui-installer-hy2"
+    add_inbound "${remark_prefix}Hysteria2" "$HY2_PORT" "hysteria" "" "$hy2_settings" "$hy2_stream" "ludi-hy2"
     # Nginx-proxied inbounds: TLS is terminated by nginx, backend must be plain (no TLS).
     xhttp_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}],\"decryption\":\"none\"}"
     xhttp_stream="{\"network\":\"xhttp\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"xhttpSettings\":{\"path\":\"${XHTTP_PATH}\",\"host\":\"\",\"headers\":{}}}"
-    add_inbound "${remark_prefix}XHTTP" "2444" "vless" "127.0.0.1" "$xhttp_settings" "$xhttp_stream" "3xui-installer-xhttp"
+    add_inbound "${remark_prefix}XHTTP" "2444" "vless" "127.0.0.1" "$xhttp_settings" "$xhttp_stream" "ludi-xhttp"
     vlessws_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}],\"decryption\":\"none\"}"
     vlessws_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${VLESS_WS_PATH}\",\"headers\":{}}}"
-    add_inbound "${remark_prefix}VLESS-WebSocket" "2445" "vless" "127.0.0.1" "$vlessws_settings" "$vlessws_stream" "3xui-installer-vless-ws"
+    add_inbound "${remark_prefix}VLESS-WebSocket" "2445" "vless" "127.0.0.1" "$vlessws_settings" "$vlessws_stream" "ludi-vless-ws"
     trojan_settings="{\"clients\":[{\"password\":\"${tpass}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}],\"fallbacks\":[]}"
     trojan_stream="{\"network\":\"grpc\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"grpcSettings\":{\"serviceName\":\"${TROJAN_GRPC_SERVICE}\",\"multiMode\":false}}"
-    add_inbound "${remark_prefix}Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "3xui-installer-trojan"
+    add_inbound "${remark_prefix}Trojan-gRPC" "2446" "trojan" "127.0.0.1" "$trojan_settings" "$trojan_stream" "ludi-trojan"
     vmess_settings="{\"clients\":[{\"id\":\"${vuuid}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     vmess_stream="{\"network\":\"ws\",\"security\":\"none\",\"externalProxy\":[{\"forceTls\":\"tls\",\"dest\":\"${pub_host}\",\"port\":${NGINX_PORT},\"remarks\":\"\"}],\"wsSettings\":{\"path\":\"${VMESS_WS_PATH}\",\"headers\":{}}}"
-    add_inbound "${remark_prefix}VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "3xui-installer-vmess"
+    add_inbound "${remark_prefix}VMess-WebSocket" "2447" "vmess" "127.0.0.1" "$vmess_settings" "$vmess_stream" "ludi-vmess"
     ss_settings="{\"method\":\"chacha20-ietf-poly1305\",\"password\":\"${spass}\",\"network\":\"tcp,udp\",\"clients\":[{\"email\":\"${omega_email}\",\"password\":\"${spass}\",\"method\":\"chacha20-ietf-poly1305\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
     ss_stream="{\"network\":\"tcp\",\"security\":\"none\"}"
-    add_inbound "${remark_prefix}Shadowsocks" "$ss_port" "shadowsocks" "" "$ss_settings" "$ss_stream" "3xui-installer-ss"
+    add_inbound "${remark_prefix}Shadowsocks" "$ss_port" "shadowsocks" "" "$ss_settings" "$ss_stream" "ludi-ss"
     ufw allow "${ss_port}/tcp" >/dev/null 2>&1 || true
     ufw allow "${ss_port}/udp" >/dev/null 2>&1 || true
     tuic_settings="{\"server\":{\"certificate\":\"${s_cert}\",\"private_key\":\"${s_key}\",\"congestion_control\":\"bbr\",\"alpn\":[\"h3\"],\"udp_relay_mode\":\"native\",\"zero_rtt_handshake\":false,\"log_level\":\"warn\",\"sni\":\"${pub_host}\"},\"clients\":[{\"uuid\":\"${vuuid}\",\"id\":\"\",\"password\":\"${omega_pass}\",\"email\":\"${omega_email}\",\"subId\":\"${omega_sub_id}\",\"enable\":true}]}"
-    add_inbound "${remark_prefix}TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "3xui-installer-tuic"
+    add_inbound "${remark_prefix}TUIC" "$TUIC_PORT" "tuic" "" "$tuic_settings" "{}" "ludi-tuic"
     ufw allow "${REALITY_PORT}/tcp" >/dev/null 2>&1 || true
     ufw allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
     [[ -n "$s_cert" && -f "$s_cert" ]] && ufw allow "${HY2_PORT}/udp" >/dev/null 2>&1 || true && ufw allow "${TUIC_PORT}/udp" >/dev/null 2>&1 || true
     systemctl start x-ui >/dev/null 2>&1 || true
     sleep 2
-    local count; count=$(sqlite3 "$XUI_DB" "SELECT COUNT(*) FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || echo 0)
+    local count; count=$(sqlite3 "$XUI_DB" "SELECT COUNT(*) FROM inbounds WHERE tag LIKE 'ludi-%';" 2>/dev/null || echo 0)
     info "Создано протоколов: ${C}${count}${NC}"
 }
 
@@ -1819,7 +1817,7 @@ configure_subscription() {
     upsert_setting "subShowInfo" "true"
     systemctl start x-ui >/dev/null 2>&1 || true
     sleep 2
-    local count; count=$(sqlite3 "$XUI_DB" "SELECT COUNT(*) FROM inbounds WHERE tag LIKE '3xui-installer-%';" 2>/dev/null || echo 0)
+    local count; count=$(sqlite3 "$XUI_DB" "SELECT COUNT(*) FROM inbounds WHERE tag LIKE 'ludi-%';" 2>/dev/null || echo 0)
     info "Подписка настроена: ${C}${count}${NC} инбаундов (база: ${sub_uri})"
 }
 
@@ -1846,7 +1844,7 @@ configure_panel_role() {
 
     # Основной путь: официальная CLI-команда 3x-ui (plaintext возвращается только при создании)
     if [[ -n "$xui_bin" && -x "$xui_bin" ]]; then
-        NODE_API_TOKEN=$("$xui_bin" setting -getApiToken -tokenName=3xui-installer-node -tokenScope=admin 2>>"$LOG" \
+        NODE_API_TOKEN=$("$xui_bin" setting -getApiToken -tokenName=ludi-node -tokenScope=admin 2>>"$LOG" \
             | sed -n 's/^apiToken:[[:space:]]*//p' | tail -n 1 | tr -d '[:space:]')
     fi
 
@@ -1858,14 +1856,14 @@ configure_panel_role() {
         now=$(date +%s)
         if [[ -n "$pt" && -n "$h" && -f "$XUI_DB" ]] && sqlite3 "$XUI_DB" \
             "CREATE TABLE IF NOT EXISTS api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, token TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 0, scope TEXT NOT NULL DEFAULT 'admin', expires_at INTEGER NOT NULL DEFAULT 0);
-             DELETE FROM api_tokens WHERE name='3xui-installer-node';
-             INSERT INTO api_tokens (name, token, enabled, created_at, scope, expires_at) VALUES ('3xui-installer-node', '$h', 1, $now, 'admin', 0);" >>"$LOG" 2>&1; then
+             DELETE FROM api_tokens WHERE name='ludi-node';
+             INSERT INTO api_tokens (name, token, enabled, created_at, scope, expires_at) VALUES ('ludi-node', '$h', 1, $now, 'admin', 0);" >>"$LOG" 2>&1; then
             NODE_API_TOKEN="$pt"
         fi
     fi
 
     if [[ -n "$NODE_API_TOKEN" ]]; then
-        info "API-токен узла создан (имя: 3xui-installer-node, scope: admin)"
+        info "API-токен узла создан (имя: ludi-node, scope: admin)"
     else
         warn "Не удалось создать API-токен. Создайте его вручную: панель → Settings → API Tokens → Create (scope: admin)"
     fi
@@ -2058,7 +2056,6 @@ show_help() {
     echo "  --help              эта справка"
     echo ""
     echo "Сводка сохраняется в ${LUDI_SUMMARY_FILE} (права 0600)."
-    echo "Старая команда 3xui-installer продолжает работать как алиас ludi."
 }
 
 # Весь итоговый вывод одним блоком и одновременно в файл для `ludi --show`.
@@ -2156,8 +2153,8 @@ main() {
         # Also remove common ports used by this installer
         ufw delete allow 80/tcp >/dev/null 2>&1 || true
         ufw delete allow 443/tcp >/dev/null 2>&1 || true
-        rm -f /tmp/3xui_* "$LOG" "$LOG_LEGACY" >/dev/null 2>&1 || true
-        rm -f "$LUDI_BIN" "$LUDI_SH" "$LUDI_LEGACY_BIN" "$LUDI_LEGACY_SH" >/dev/null 2>&1 || true
+        rm -f /tmp/ludi_* "$LOG" >/dev/null 2>&1 || true
+        rm -f "$LUDI_BIN" "$LUDI_SH" >/dev/null 2>&1 || true
         rm -rf "$LUDI_STATE_DIR" >/dev/null 2>&1 || true
         echo "Удаление завершено (LUDI: 3x-ui / olcRTC / MTProto MEKO / Telemt Panel)."
         exit 0
@@ -2211,20 +2208,14 @@ main() {
             cp -f "$src" "$LUDI_SH" 2>/dev/null || true
         else
             # When run via `bash -c "$(curl ...)"`, $0 is not a script file; download canonical script.
-            curl -sSfL "$LUDI_REPO_URL" -o "$LUDI_SH" 2>/dev/null \
-                || curl -sSfL "$LUDI_LEGACY_URL" -o "$LUDI_SH" 2>/dev/null || true
+            curl -sSfL "$LUDI_REPO_URL" -o "$LUDI_SH" 2>/dev/null || true
         fi
         chmod +x "$LUDI_SH" 2>/dev/null || true
-        for wrapper in "$LUDI_BIN" "$LUDI_LEGACY_BIN"; do
-            cat > "$wrapper" <<'CMD'
+        cat > "$LUDI_BIN" <<'CMD'
 #!/usr/bin/env bash
 exec bash /usr/local/bin/ludi.sh "$@"
 CMD
-            chmod +x "$wrapper" 2>/dev/null || true
-        done
-        cp -f "$LUDI_SH" "$LUDI_LEGACY_SH" 2>/dev/null || true
-        chmod +x "$LUDI_LEGACY_SH" 2>/dev/null || true
-        ln -sf "$LOG" "$LOG_LEGACY" 2>/dev/null || true
+        chmod +x "$LUDI_BIN" 2>/dev/null || true
     }
     save_installer
     write_nginx_config

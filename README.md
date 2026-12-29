@@ -1,7 +1,7 @@
 # Lotus Universal Door Installer (LUDI)
 
 <p align="center">
-  <img src="assets/ludi-logo.png" alt="LUDI — Lotus Universal Door Installer" width="480">
+  <img src="assets/ludi-logo.jpg" alt="LUDI — Lotus Universal Door Installer" width="480">
 </p>
 
 **Lotus Universal Door Installer (LUDI)** — универсальный установщик «все в одном»: **3x-ui** (панель, подписка/HTTPS, 8 протоколов, маскировочный сайт, защита), опционально **OlConnect_manager / olcRTC**, **MTProto через MEKO (telemt + WEB + фикс v3)** и **веб-панель Telemt Panel** — одной командой.
@@ -46,7 +46,7 @@
 sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/main/ludi.sh)"
 ```
 
-После установки в системе доступна команда `ludi` (и старый алиас `3xui-installer`):
+После установки в системе доступна команда `ludi`:
 
 ```bash
 sudo ludi --show        # повторно вывести итоговую сводку: пароли, ссылки, QR
@@ -54,7 +54,7 @@ sudo ludi --uninstall   # удалить все установленные ко�
 sudo ludi --help        # справка
 ```
 
-Итоговая сводка сохраняется в `/etc/ludi/final-summary.txt` (права `0600`), ключевые параметры — в `/etc/ludi/state.env`. Лог установки — `/var/log/ludi.log` (старый путь `/var/log/3xui-installer.log` сохраняется как симлинк).
+Итоговая сводка сохраняется в `/etc/ludi/final-summary.txt` (права `0600`), ключевые параметры — в `/etc/ludi/state.env`. Лог установки — `/var/log/ludi.log`.
 
 ### Что спросит установщик
 
@@ -146,7 +146,7 @@ QR выводится всегда — и для `master`, и для `node`.
 
 ## Режим `node`: подключение к основной панели
 
-Если при установке выбрана роль `node`, скрипт создаёт API-токен панели (scope `admin`, имя `3xui-installer-node`) и выводит данные для добавления узла в основной панели (**Nodes → Add node**):
+Если при установке выбрана роль `node`, скрипт создаёт API-токен панели (scope `admin`, имя `ludi-node`) и выводит данные для добавления узла в основной панели (**Nodes → Add node**):
 
 | Поле | Значение |
 |---|---|
@@ -206,7 +206,6 @@ Nginx отдаёт страницы с «мягким 404» (`try_files ... /ind
 
 ```bash
 sudo ludi --uninstall
-# или по-старому: sudo 3xui-installer --uninstall
 ```
 
 Удаление (best effort) очищает:
@@ -234,7 +233,7 @@ sudo ludi --uninstall
 | `/root/cert/` | Сертификаты, созданные установщиком |
 | `/etc/ludi/final-summary.txt` | Сохранённая итоговая сводка (`sudo ludi --show`), права 0600 |
 | `/etc/ludi/state.env` | Ключевые параметры и учётные данные установки (0600) |
-| `/var/log/ludi.log` | Лог установки (симлинк: `/var/log/3xui-installer.log`) |
+| `/var/log/ludi.log` | Лог установки |
 | `/etc/x-ui/x-ui.db` | База 3x-ui (настройки/инбаунды) |
 | `/etc/telemt/telemt.toml` | Конфиг MTProto MEKO (если установлен) |
 | `/opt/mtpr-simple/` | Состояние и утилиты MEKO |
@@ -246,7 +245,6 @@ sudo ludi --uninstall
 - После переустановки/изменения инбаундов заново импортируйте ссылку подписки в клиенте.
 - В режиме без домена hostname вида `IP.sslip.io` / `IP.nip.io` — технический (для доверенного TLS), а не покупка домена.
 - Скрипт вносит системные изменения (`nginx`, `ufw`, `fail2ban`, `x-ui`). Используйте на выделенном/подготовленном сервере.
-- Старые имена `3xui-installer`, `3x-ui-installer.sh` и `/var/log/3xui-installer.log` оставлены как алиасы для совместимости.
 
 ---
 
