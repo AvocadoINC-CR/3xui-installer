@@ -1,6 +1,6 @@
-# 3X-UI Universal Installer
+# Lotus Universal Door Installer (LUDI)
 
-Универсальный установщик: **3x-ui** (панель, подписка/HTTPS, 8 протоколов, маскировочный сайт, защита), опционально **OlConnect_manager / olcRTC** и/или отдельный **MTProto через MEKO (telemt + WEB + фикс v3)** — одной командой.
+**Lotus Universal Door Installer (LUDI)** — универсальный установщик «все в одном»: **3x-ui** (панель, подписка/HTTPS, 8 протоколов, маскировочный сайт, защита), опционально **OlConnect_manager / olcRTC**, **MTProto через MEKO (telemt + WEB + фикс v3)** и **веб-панель Telemt Panel** — одной командой.
 
 > В конце установки выводятся URL панели, **ссылка + QR-код подписки клиента `omega`** (один клиент на все инбаунды), данные доступа к Admin UI olcRTC, ссылки/логин WEB для MTProto MEKO и **URL/логин/пароль веб-панели управления Telemt** (если выбраны).
 
@@ -39,8 +39,18 @@
 ## Быстрая установка
 
 ```bash
-sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh)"
+sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/ludi/main/ludi.sh)"
 ```
+
+После установки в системе доступна команда `ludi` (и старый алиас `3xui-installer`):
+
+```bash
+sudo ludi --show        # повторно вывести итоговую сводку: пароли, ссылки, QR
+sudo ludi --uninstall   # удалить все установленные компоненты
+sudo ludi --help        # справка
+```
+
+Итоговая сводка сохраняется в `/etc/ludi/final-summary.txt` (права `0600`), ключевые параметры — в `/etc/ludi/state.env`. Лог установки — `/var/log/ludi.log` (старый путь `/var/log/3xui-installer.log` сохраняется как симлинк).
 
 ### Что спросит установщик
 
@@ -91,7 +101,7 @@ QR выводится всегда — и для `master`, и для `node`.
 - подписка olcRTC слушает только `127.0.0.1` на отдельном порту (`2096` или первый свободный из резервных установщика olcRTC);
 - порты 3x-ui выбираются с учётом портов olcRTC, чтобы не было коллизий;
 - если включён UFW, необходимые порты olcRTC добавляются автоматически;
-- `3xui-installer --uninstall` удаляет оба компонента (включая olcRTC).
+- `sudo ludi --uninstall` удаляет оба компонента (включая olcRTC).
 
 Если дополнительно выбран **MTProto через MEKO**:
 
@@ -107,7 +117,7 @@ QR выводится всегда — и для `master`, и для `node`.
 - подключена к локальному HTTP API telemt (`127.0.0.1:9091`), сама слушает только `127.0.0.1:18081` (при занятости `18082`/`18083` или свободный порт) — наружу порт панели не открывается;
 - логин `admin`, случайный пароль выводится в конце установки (пароль хранится в bcrypt-хеше в `/etc/telemt-panel/config.toml`);
 - позволяет управлять пользователями и квотами, генерировать ссылки/QR, редактировать конфиг Telemt, перезапускать службу и смотреть/journal логов;
-- ссылки `tg://proxy` и `tg://webproxy`, порт, SNI, WEB-логин/секрет и данные панели выводятся в конце установки; подробный лог — `/var/log/3xui-installer.log`;
+- ссылки `tg://proxy` и `tg://webproxy`, порт, SNI, WEB-логин/секрет и данные панели выводятся в конце установки; подробный лог — `/var/log/ludi.log`;
 - управление установленным MTProto из терминала: `sudo mekopr`;
 - MTProto MEKO **не добавляется** в подписку `omega` и не создаёт inbound в 3x-ui.
 
@@ -191,7 +201,8 @@ Nginx отдаёт страницы с «мягким 404» (`try_files ... /ind
 ## Удаление
 
 ```bash
-sudo 3xui-installer --uninstall
+sudo ludi --uninstall
+# или по-старому: sudo 3xui-installer --uninstall
 ```
 
 Удаление (best effort) очищает:
@@ -217,7 +228,9 @@ sudo 3xui-installer --uninstall
 | `/etc/telemt-panel/config.toml` | Конфиг веб-панели Telemt Panel |
 | `/var/www/3xui-mask/` | Маскировочный сайт |
 | `/root/cert/` | Сертификаты, созданные установщиком |
-| `/var/log/3xui-installer.log` | Лог установки |
+| `/etc/ludi/final-summary.txt` | Сохранённая итоговая сводка (`sudo ludi --show`), права 0600 |
+| `/etc/ludi/state.env` | Ключевые параметры и учётные данные установки (0600) |
+| `/var/log/ludi.log` | Лог установки (симлинк: `/var/log/3xui-installer.log`) |
 | `/etc/x-ui/x-ui.db` | База 3x-ui (настройки/инбаунды) |
 | `/etc/telemt/telemt.toml` | Конфиг MTProto MEKO (если установлен) |
 | `/opt/mtpr-simple/` | Состояние и утилиты MEKO |
@@ -229,6 +242,7 @@ sudo 3xui-installer --uninstall
 - После переустановки/изменения инбаундов заново импортируйте ссылку подписки в клиенте.
 - В режиме без домена hostname вида `IP.sslip.io` / `IP.nip.io` — технический (для доверенного TLS), а не покупка домена.
 - Скрипт вносит системные изменения (`nginx`, `ufw`, `fail2ban`, `x-ui`). Используйте на выделенном/подготовленном сервере.
+- Старые имена `3xui-installer`, `3x-ui-installer.sh` и `/var/log/3xui-installer.log` оставлены как алиасы для совместимости.
 
 ---
 
@@ -243,5 +257,5 @@ sudo 3xui-installer --uninstall
 
 ## Contributors
 
-- [AvocadoINC-CR](https://github.com/AvocadoINC-CR) — автор репозитория
+- [AvocadoINC-CR](https://github.com/AvocadoINC-CR) — автор проекта LUDI
 - [OpenCode](https://opencode.ai/) (AI coding agent) — помощь с доработками скрипта и документации

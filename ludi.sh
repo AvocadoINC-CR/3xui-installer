@@ -26,11 +26,11 @@ show_start() {
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠳⣦⣤⣠⣤⣴⠶⠟⠋⠁⠀⠀⠀⠀⠈⠉⠉⠉⠉⠉⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀
                                                
             🪷 Lotus Universal Door Installer 🪷             
+                         LUDI v4.0.0
                3x-ui + olcRTC + MTProto (MEKO)            
                     Автоматическая установка   
                                               
- 
-  ${NC}"
+   ${NC}"
     echo ""
     echo -e "${G}Начинаем установку...${NC}"
     echo ""
@@ -113,12 +113,24 @@ reserve_port_plan() {
 
 
 # ── Глобальные переменные ──────────────────────────────────────────────────
-INSTALLER_PATH="/usr/local/bin/3xui-installer"
+# Lotus Universal Door Installer (LUDI) — с алиасами для старых имён.
+LUDI_VERSION="4.0.0"
+LUDI_REPO_URL="https://raw.githubusercontent.com/AvocadoINC-CR/ludi/main/ludi.sh"
+LUDI_LEGACY_URL="https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh"
+LUDI_BIN="/usr/local/bin/ludi"
+LUDI_SH="/usr/local/bin/ludi.sh"
+LUDI_LEGACY_BIN="/usr/local/bin/3xui-installer"
+LUDI_LEGACY_SH="/usr/local/bin/3xui-installer.sh"
+LUDI_STATE_DIR="/etc/ludi"
+LUDI_SUMMARY_FILE="${LUDI_STATE_DIR}/final-summary.txt"
+LUDI_STATE_ENV="${LUDI_STATE_DIR}/state.env"
+LOG="/var/log/ludi.log"
+LOG_LEGACY="/var/log/3xui-installer.log"
+INSTALLER_PATH="$LUDI_BIN"
 XUI_DIR="/usr/local/x-ui"
 XUI_BIN="${XUI_DIR}/x-ui"
 XUI_DB="/etc/x-ui/x-ui.db"
 CERT_DIR="/root/cert"
-LOG="/var/log/3xui-installer.log"
 SUB_PATH="/sub/"
 SUB_PORT="2097"
 
@@ -2023,9 +2035,88 @@ show_olcrtc_summary() {
     echo -e "${C}============================================${NC}"
 }
 
+
+# Повторный вывод итоговой сводки (пароли, ссылки, QR) без переустановки.
+show_saved_summary() {
+    check_root
+    if [[ ! -s "$LUDI_SUMMARY_FILE" ]]; then
+        warn "Сохранённая сводка не найдена: ${LUDI_SUMMARY_FILE}"
+        printf 'Установка: sudo bash -c "$(curl -sSfL %s)"\n' "$LUDI_REPO_URL"
+        return 1
+    fi
+    cat "$LUDI_SUMMARY_FILE"
+}
+
+show_help() {
+    echo -e "${C}Lotus Universal Door Installer (LUDI) v${LUDI_VERSION}${NC}"
+    echo ""
+    echo "Использование: sudo ludi [команда]"
+    echo ""
+    echo "  (без аргументов)    установка / повторная настройка компонентов"
+    echo "  --show, show        вывести итоговую сводку (пароли, ссылки, QR)"
+    echo "  --uninstall         удалить установленные компоненты"
+    echo "  --help              эта справка"
+    echo ""
+    echo "Сводка сохраняется в ${LUDI_SUMMARY_FILE} (права 0600)."
+    echo "Старая команда 3xui-installer продолжает работать как алиас ludi."
+}
+
+# Весь итоговый вывод одним блоком и одновременно в файл для `ludi --show`.
+show_final_summary() {
+    mkdir -p "$LUDI_STATE_DIR" >/dev/null 2>&1 || true
+    chmod 700 "$LUDI_STATE_DIR" >/dev/null 2>&1 || true
+    : > "$LUDI_SUMMARY_FILE" 2>/dev/null || return 0
+    chmod 600 "$LUDI_SUMMARY_FILE" >/dev/null 2>&1 || true
+    {
+        show_3xui_summary
+        show_olcrtc_summary
+        show_mtproto_summary
+        show_telemt_panel_summary
+    } | tee "$LUDI_SUMMARY_FILE"
+}
+
+write_state_env() {
+    mkdir -p "$LUDI_STATE_DIR" >/dev/null 2>&1 || return 0
+    chmod 700 "$LUDI_STATE_DIR" >/dev/null 2>&1 || true
+    cat > "$LUDI_STATE_ENV" <<ENVEOF
+LUDI_VERSION=${LUDI_VERSION}
+INSTALL_MODE=${INSTALL_MODE:-}
+INSTALL_3XUI=${INSTALL_3XUI:-0}
+INSTALL_OLCRTC=${INSTALL_OLCRTC:-0}
+INSTALL_MTPROTO=${INSTALL_MTPROTO:-0}
+PANEL_ROLE=${PANEL_ROLE:-master}
+PANEL_PORT=${PANEL_PORT:-}
+NGINX_PORT=${NGINX_PORT:-443}
+USERNAME=${USERNAME:-}
+PASSWORD=${PASSWORD:-}
+PANEL_BASE_PATH=${PANEL_BASE_PATH:-}
+SUB_PORT=${SUB_PORT:-2097}
+MTPROTO_PORT=${MTPROTO_PORT:-}
+MTPROTO_WEB_HOST=${MTPROTO_WEB_HOST:-}
+MTPROTO_WEB_USER=${MTPROTO_WEB_USER:-}
+MTPROTO_WEB_SECRET=${MTPROTO_WEB_SECRET:-}
+TELEMT_PANEL_PORT=${TELEMT_PANEL_PORT:-}
+TELEMT_PANEL_ADMIN_USER=${TELEMT_PANEL_ADMIN_USER:-}
+TELEMT_PANEL_ADMIN_PASS=${TELEMT_PANEL_ADMIN_PASS:-}
+ENVEOF
+    chmod 600 "$LUDI_STATE_ENV" >/dev/null 2>&1 || true
+}
+
 # ── Main ───────────────────────────────────────────────────────────────────
 main() {
-    if [[ "${1:-}" == "--uninstall" ]]; then
+    case "${1:-}" in
+        --show|--summary|show|info|--info)
+            show_saved_summary
+            exit $?
+            ;;
+        --help|-h|help)
+            show_help
+            exit 0
+            ;;
+        --uninstall|uninstall)
+            : ;;
+    esac
+    if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
         check_root
         uninstall_mtproto_meko
         systemctl stop x-ui >/dev/null 2>&1 || true
@@ -2065,9 +2156,10 @@ main() {
         # Also remove common ports used by this installer
         ufw delete allow 80/tcp >/dev/null 2>&1 || true
         ufw delete allow 443/tcp >/dev/null 2>&1 || true
-        rm -f /tmp/3xui_* /var/log/3xui-installer.log >/dev/null 2>&1 || true
-        rm -f "$INSTALLER_PATH" "${INSTALLER_PATH}.sh" /usr/local/bin/3xui-installer /usr/local/bin/3xui-installer.sh >/dev/null 2>&1 || true
-        echo "Удаление завершено (3x-ui / olcRTC / MTProto MEKO)."
+        rm -f /tmp/3xui_* "$LOG" "$LOG_LEGACY" >/dev/null 2>&1 || true
+        rm -f "$LUDI_BIN" "$LUDI_SH" "$LUDI_LEGACY_BIN" "$LUDI_LEGACY_SH" >/dev/null 2>&1 || true
+        rm -rf "$LUDI_STATE_DIR" >/dev/null 2>&1 || true
+        echo "Удаление завершено (LUDI: 3x-ui / olcRTC / MTProto MEKO / Telemt Panel)."
         exit 0
     fi
     show_start
@@ -2108,9 +2200,7 @@ main() {
         install_olcrtc || exit 1
     fi
     save_installer() {
-        local target="/usr/local/bin/3xui-installer"
-        local target_sh="/usr/local/bin/3xui-installer.sh"
-        # Save the script source to a stable path so --uninstall works.
+        # Save the script source to a stable path so `ludi --show/--uninstall` works.
         local src=""
         if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" && "${BASH_SOURCE[0]}" != "bash" ]]; then
             src="${BASH_SOURCE[0]}"
@@ -2118,22 +2208,23 @@ main() {
             src="$0"
         fi
         if [[ -n "$src" ]]; then
-            cp -f "$src" "$target_sh" 2>/dev/null || true
+            cp -f "$src" "$LUDI_SH" 2>/dev/null || true
         else
             # When run via `bash -c "$(curl ...)"`, $0 is not a script file; download canonical script.
-            curl -sSfL "https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh" -o "$target_sh" 2>/dev/null || true
+            curl -sSfL "$LUDI_REPO_URL" -o "$LUDI_SH" 2>/dev/null \
+                || curl -sSfL "$LUDI_LEGACY_URL" -o "$LUDI_SH" 2>/dev/null || true
         fi
-        chmod +x "$target_sh" 2>/dev/null || true
-        cat > "$target" <<'CMD'
+        chmod +x "$LUDI_SH" 2>/dev/null || true
+        for wrapper in "$LUDI_BIN" "$LUDI_LEGACY_BIN"; do
+            cat > "$wrapper" <<'CMD'
 #!/usr/bin/env bash
-exec bash /usr/local/bin/3xui-installer.sh "$@"
+exec bash /usr/local/bin/ludi.sh "$@"
 CMD
-        chmod +x "$target" 2>/dev/null || true
-        # Backward compat for existing path var
-        if [[ -n "${INSTALLER_PATH:-}" && "${INSTALLER_PATH}" != "$target" ]]; then
-            cp -f "$target_sh" "$INSTALLER_PATH" 2>/dev/null || true
-            chmod +x "$INSTALLER_PATH" 2>/dev/null || true
-        fi
+            chmod +x "$wrapper" 2>/dev/null || true
+        done
+        cp -f "$LUDI_SH" "$LUDI_LEGACY_SH" 2>/dev/null || true
+        chmod +x "$LUDI_LEGACY_SH" 2>/dev/null || true
+        ln -sf "$LOG" "$LOG_LEGACY" 2>/dev/null || true
     }
     save_installer
     write_nginx_config
@@ -2141,11 +2232,10 @@ CMD
         install_mtproto_meko || true
         install_telemt_panel || true
     fi
-    # Весь итоговый вывод (3x-ui, olcRTC, MTProto, Telemt Panel) — одним блоком в конце.
-    show_3xui_summary
-    show_olcrtc_summary
-    show_mtproto_summary
-    show_telemt_panel_summary
+    # Весь итоговый вывод (3x-ui, olcRTC, MTProto, Telemt Panel) — одним блоком в конце
+    # и сохраняется в /etc/ludi/final-summary.txt для `ludi --show`.
+    write_state_env
+    show_final_summary
     echo -e "${C}Нажмите Enter для выхода...${NC}"
     read -r || true
 }
