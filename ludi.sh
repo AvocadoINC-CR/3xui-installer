@@ -115,7 +115,7 @@ reserve_port_plan() {
 # ── Глобальные переменные ──────────────────────────────────────────────────
 # Lotus Universal Door Installer (LUDI) — с алиасами для старых имён.
 LUDI_VERSION="4.0.0"
-LUDI_REPO_URL="https://raw.githubusercontent.com/AvocadoINC-CR/ludi/main/ludi.sh"
+LUDI_REPO_URL="https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/main/ludi.sh"
 LUDI_LEGACY_URL="https://raw.githubusercontent.com/AvocadoINC-CR/3xui-installer/main/3x-ui-installer.sh"
 LUDI_BIN="/usr/local/bin/ludi"
 LUDI_SH="/usr/local/bin/ludi.sh"

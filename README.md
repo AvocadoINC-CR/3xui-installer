@@ -1,5 +1,9 @@
 # Lotus Universal Door Installer (LUDI)
 
+<p align="center">
+  <img src="assets/ludi-logo.png" alt="LUDI — Lotus Universal Door Installer" width="480">
+</p>
+
 **Lotus Universal Door Installer (LUDI)** — универсальный установщик «все в одном»: **3x-ui** (панель, подписка/HTTPS, 8 протоколов, маскировочный сайт, защита), опционально **OlConnect_manager / olcRTC**, **MTProto через MEKO (telemt + WEB + фикс v3)** и **веб-панель Telemt Panel** — одной командой.
 
 > В конце установки выводятся URL панели, **ссылка + QR-код подписки клиента `omega`** (один клиент на все инбаунды), данные доступа к Admin UI olcRTC, ссылки/логин WEB для MTProto MEKO и **URL/логин/пароль веб-панели управления Telemt** (если выбраны).
@@ -39,7 +43,7 @@
 ## Быстрая установка
 
 ```bash
-sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/ludi/main/ludi.sh)"
+sudo bash -c "$(curl -sSfL https://raw.githubusercontent.com/AvocadoINC-CR/LUDI/main/ludi.sh)"
 ```
 
 После установки в системе доступна команда `ludi` (и старый алиас `3xui-installer`):
