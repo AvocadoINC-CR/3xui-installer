@@ -214,6 +214,15 @@ TELEMT_PANEL_LOC_CONF="/etc/nginx/telemt-panel-location.inc"
 
 pub_host=""
 
+# Файловая очередь AUTO_ANSWERS (создаётся один раз на верхнем уровне,
+# чтобы работала при вызовах ask в command substitution).
+AUTO_ANSWERS_FILE=""
+if [[ -n "${AUTO_ANSWERS+x}" ]]; then
+    AUTO_ANSWERS_FILE=$(mktemp /tmp/ludi-answers.XXXXXX)
+    printf '%s\n' "$AUTO_ANSWERS" > "$AUTO_ANSWERS_FILE"
+    chmod 600 "$AUTO_ANSWERS_FILE" 2>/dev/null || true
+fi
+
 # ── Функция перезапуска x-ui ──────────────────────────────────────────────
 restart_x_ui() {
     systemctl daemon-reload >/dev/null 2>&1 || true
@@ -247,13 +256,11 @@ check_root() { [[ $EUID -eq 0 ]] || { err "Нужен root! Запустите �
 # ask с поддержкой AUTO_ANSWERS для non-interactive режима
 ask() {
     local prompt="$1" default="${2:-}" var=""
-    if [[ -n "${AUTO_ANSWERS+x}" ]]; then
-        var="${AUTO_ANSWERS%%$'\n'*}"
-        if [[ "$AUTO_ANSWERS" == *$'\n'* ]]; then
-            AUTO_ANSWERS="${AUTO_ANSWERS#*$'\n'}"
-        else
-            AUTO_ANSWERS=""
-        fi
+    if [[ -n "${AUTO_ANSWERS_FILE:-}" && -f "$AUTO_ANSWERS_FILE" ]]; then
+        # Очередь ответов хранится в файле: вызов вида `ans=$(ask ...)` выполняется
+        # в подшелле, поэтому изменение переменной AUTO_ANSWERS не сохранялось бы.
+        var=$(head -n1 "$AUTO_ANSWERS_FILE" 2>/dev/null || true)
+        sed -i '1d' "$AUTO_ANSWERS_FILE" 2>/dev/null || true
         printf "%s%s\\n" "$prompt" "${var:-$default}" >&2
         echo "${var:-$default}"
         return
@@ -1915,9 +1922,12 @@ write_nginx_config() {
     wbp_clean=$(echo "$wbp_clean" | sed 's#//*#/#g')
     local server_names="_"
     [[ -n "${domain:-}" ]] && server_names="${domain} _"
+    local cascade_inc=""
+    [[ -s /etc/nginx/ludi-cascade-locations.conf ]] && cascade_inc="    include /etc/nginx/ludi-cascade-locations.conf;"
     cat > /etc/nginx/sites-enabled/3xui-main.conf <<NGINXEOF
 server {
     listen ${NGINX_PORT} ssl http2 default_server;
+${cascade_inc}
     server_name ${server_names};
     ssl_certificate ${SSL_CERT};
     ssl_certificate_key ${SSL_KEY};
@@ -2097,6 +2107,21 @@ show_help() {
     echo "Сводка сохраняется в ${LUDI_SUMMARY_FILE} (права 0600)."
 }
 
+show_cascade_summary() {
+    [[ "${INSTALL_CASCADE:-0}" -eq 1 || -s "${CASCADE_EXITS_CONF:-}" ]] || return 0
+    echo -e "${C}============================================${NC}"
+    echo -e "  ${G}LUDI каскад: RU-вход → EU-выходы${NC}"
+    local line flag
+    while IFS='|' read -r _id cc label host _su _sp _svc _pr _sec _combo _pp _en _entry _protos; do
+        [[ -z "${host:-}" ]] && continue
+        flag=$(cascade_flag "${cc:-}")
+        echo -e "  ${C}${flag} ${label}:${NC} ${host} (${_combo})"
+    done < "${CASCADE_EXITS_CONF:-/dev/null}"
+    [[ -s "${CASCADE_STANDALONE_CONF:-}" ]] && echo -e "  ${D}Отдельные EU без 3x-ui: $(wc -l < "$CASCADE_STANDALONE_CONF") шт.${NC}"
+    echo -e "  ${Y}Управление:${NC} sudo ludi --cascade add|remove|sync|list|restrict|add-entry"
+    echo -e "${C}============================================${NC}"
+}
+
 # Весь итоговый вывод одним блоком и одновременно в файл для `ludi --show`.
 show_final_summary() {
     mkdir -p "$LUDI_STATE_DIR" >/dev/null 2>&1 || true
@@ -2108,6 +2133,7 @@ show_final_summary() {
         show_olcrtc_summary
         show_mtproto_summary
         show_telemt_panel_summary
+        show_cascade_summary
     } | tee "$LUDI_SUMMARY_FILE"
 }
 
@@ -2140,7 +2166,7 @@ ENVEOF
 
 # ── Каскад RU → EU: состояние, SSH и управление выходами ────────────────────
 # Формат exits.conf (| Разделитель, одна строка на выход):
-#   id|country|label|host|ssh_user|ssh_port|service_port|service_proto|service_secret|combo|panel_port|enabled|entry_id
+#   id|country|label|host|ssh_user|ssh_port|service_port|service_proto|service_secret|combo|panel_port|enabled|entry_id|protocols
 # Формат entries.conf (одна строка на RU-вход, заложено под несколько RU):
 #   entry_id|host|public_ip|created_at
 # Формат standalone.conf (EU без 3x-ui, не является каскадным выходом):
@@ -2321,18 +2347,354 @@ cascade_next_id() {
     done
 }
 
-# Повторная сборка конфигурации RU-мастера по реестру (дополняется следующим шагом).
+# Повторная сборка конфигурации RU-мастера по реестру выходов.
 cascade_rebuild_master() {
-    info "Пересборка настроек каскада на RU-мастере..."
-    if declare -F cascade_rebuild_xray >/dev/null 2>&1; then
-        cascade_rebuild_xray || return 1
-    fi
-    if declare -F cascade_rebuild_inbounds >/dev/null 2>&1; then
-        cascade_rebuild_inbounds || return 1
+    cascade_rebuild_xray || return 1
+    cascade_rebuild_inbounds || return 1
+    local line p proto
+    if [[ -s "$CASCADE_DIR/ufw-ports.conf" ]]; then
+        while IFS='|' read -r p proto; do
+            [[ "$p" =~ ^[0-9]+$ ]] || continue
+            case "$proto" in
+                tcp) ufw allow "${p}/tcp" >/dev/null 2>&1 || true ;;
+                udp) ufw allow "${p}/udp" >/dev/null 2>&1 || true ;;
+                both) ufw allow "${p}/tcp" >/dev/null 2>&1 || true; ufw allow "${p}/udp" >/dev/null 2>&1 || true ;;
+            esac
+        done < "$CASCADE_DIR/ufw-ports.conf"
     fi
     write_nginx_config || true
     configure_subscription || true
     show_final_summary >/dev/null || true
+}
+
+# Обновление outbounds и правил маршрутизации в xrayTemplateConfig.
+# Правила каскада добавляются ПОСЛЕ Block Ads / geoip:private / bittorrent,
+# чтобы приоритет блокировки рекламы не нарушался.
+cascade_rebuild_xray() {
+    python3 - "$CASCADE_EXITS_CONF" "$XUI_DB" <<'PY'
+import json, sqlite3, sys
+
+exits_conf, db = sys.argv[1], sys.argv[2]
+DEFAULT = {
+  "log": {"access": "none", "dnsLog": False, "error": "", "loglevel": "warning", "maskAddress": ""},
+  "api": {"tag": "api", "services": ["HandlerService", "LoggerService", "StatsService", "RoutingService"]},
+  "inbounds": [{"tag": "api", "listen": "127.0.0.1", "port": 62789, "protocol": "tunnel", "settings": {"rewriteAddress": "127.0.0.1"}}],
+  "outbounds": [
+    {"tag": "direct", "protocol": "freedom", "settings": {"finalRules": [{"action": "block", "ip": ["geoip:private"]}, {"action": "allow"}]}},
+    {"tag": "blocked", "protocol": "blackhole", "settings": {}}
+  ],
+  "routing": {"domainStrategy": "AsIs", "rules": [
+    {"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
+    {"type": "field", "outboundTag": "blocked", "ip": ["geoip:private"]},
+    {"type": "field", "outboundTag": "blocked", "protocol": ["bittorrent"]},
+    {"type": "field", "domain": ["geosite:category-ads-all"], "outboundTag": "blocked"}
+  ]},
+  "stats": {},
+  "metrics": {"listen": "127.0.0.1:11111", "tag": "metrics_out"}
+}
+
+def unwrap(v):
+    for _ in range(8):
+        if isinstance(v, str):
+            v = json.loads(v)
+        if not isinstance(v, dict):
+            return v
+        inner = v.get("xraySetting")
+        if inner is None or any(k in v for k in ("inbounds", "outbounds", "routing", "api", "dns", "log", "policy", "stats")):
+            return v
+        v = inner
+    return v
+
+con = sqlite3.connect(db)
+cur = con.cursor()
+cur.execute("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, value TEXT)")
+cur.execute("SELECT value FROM settings WHERE key='xrayTemplateConfig' LIMIT 1")
+row = cur.fetchone()
+cfg = None
+if row and row[0]:
+    try:
+        parsed = unwrap(json.loads(row[0]))
+        if isinstance(parsed, dict):
+            cfg = parsed
+    except Exception:
+        cfg = None
+if cfg is None:
+    cfg = json.loads(json.dumps(DEFAULT))
+
+outbounds = cfg.setdefault("outbounds", [])
+routing = cfg.setdefault("routing", {})
+rules = routing.setdefault("rules", [])
+outbounds[:] = [o for o in outbounds if not (isinstance(o, dict) and str(o.get("tag", "")).startswith("ludi-cascade-"))]
+rules[:] = [r for r in rules if not (isinstance(r, dict) and str(r.get("outboundTag", "")).startswith("ludi-cascade-"))]
+
+try:
+    lines = [l.strip() for l in open(exits_conf, encoding="utf-8") if l.strip()]
+except FileNotFoundError:
+    lines = []
+
+PROTOS = ["reality", "hy2", "xhttp", "vlessws", "trojan", "vmess", "ss", "tuic"]
+for line in lines:
+    parts = line.split("|")
+    if len(parts) < 14 or parts[11] != "1":
+        continue
+    eid, country, label, host, _su, _sp, svc_port, _sproto, svc_secret, _combo, _pp, _en, _eid, protocols = parts[:14]
+    try:
+        svc_port = int(svc_port)
+    except ValueError:
+        continue
+    otag = "ludi-cascade-" + eid
+    outbounds.append({
+        "tag": otag,
+        "protocol": "vless",
+        "settings": {"vnext": [{"address": host, "port": svc_port, "users": [{"id": svc_secret, "encryption": "none"}]}]},
+        "streamSettings": {"network": "tcp", "security": "none"}
+    })
+    chosen = [x for x in protocols.split(",") if x in PROTOS] if protocols != "all" else PROTOS
+    inbound_tags = ["ludi-c-" + eid + "-" + pr for pr in chosen]
+    rules.append({"type": "field", "inboundTag": inbound_tags, "outboundTag": otag})
+
+val = json.dumps(cfg, ensure_ascii=False, separators=(",", ":"))
+cur.execute("UPDATE settings SET value=? WHERE key='xrayTemplateConfig'", (val,))
+if cur.rowcount == 0:
+    cur.execute("INSERT INTO settings (key, value) VALUES ('xrayTemplateConfig', ?)", (val,))
+con.commit()
+con.close()
+print("CASCADE_XRAY_OK")
+PY
+    systemctl restart x-ui >/dev/null 2>&1 || true
+    sleep 2
+}
+
+# Генерация клиентских инбаундов «страна × протокол» на RU-мастере.
+# Порты, пути и учётные данные omega стабильны между пересборками (state.json).
+cascade_rebuild_inbounds() {
+    systemctl stop x-ui >/dev/null 2>&1 || true
+    sleep 1
+    local xray_bin="${XUI_DIR}/bin/xray-linux-amd64"
+    [[ ! -f "$xray_bin" ]] && xray_bin="${XUI_DIR}/bin/xray-linux-arm64-v8a"
+    python3 - "$CASCADE_EXITS_CONF" "$CASCADE_DIR/state.json" "$XUI_DB" \
+        "${LUDI_CASCADE_NGINX_LOC:-/etc/nginx/ludi-cascade-locations.conf}" "$CASCADE_DIR/ufw-ports.conf" \
+        "${domain:-$(get_ip)}" "$SSL_CERT" "$SSL_KEY" "$xray_bin" "${RESERVED_PORTS}" <<'PY'
+import base64, json, os, random, socket, sqlite3, subprocess, sys
+
+exits_conf, state_path, db, nginx_loc, ufw_conf, pub_host, cert, key, xray_bin, reserved = sys.argv[1:]
+PROTOS = ["reality", "hy2", "xhttp", "vlessws", "trojan", "vmess", "ss", "tuic"]
+FLAGS = {
+ "RU":"🇷🇺","FR":"🇫🇷","DE":"🇩🇪","NL":"🇳🇱","PL":"🇵🇱","GB":"🇬🇧","US":"🇺🇸","SE":"🇸🇪",
+ "FI":"🇫🇮","NO":"🇳🇴","CH":"🇨🇭","LT":"🇱🇹","LV":"🇱🇻","EE":"🇪🇪","CA":"🇨🇦","SG":"🇸🇬",
+ "TR":"🇹🇷","BG":"🇧🇬","RO":"🇷🇴","CZ":"🇨🇿","AT":"🇦🇹","IT":"🇮🇹","ES":"🇪🇸","IE":"🇮🇪",
+ "BE":"🇧🇪","LU":"🇱🇺","DK":"🇩🇰","IS":"🇮🇸","PT":"🇵🇹","GR":"🇬🇷","HU":"🇭🇺","SK":"🇸🇰",
+ "HR":"🇭🇷","SI":"🇸🇮","JP":"🇯🇵","KR":"🇰🇷","AU":"🇦🇺","BR":"🇧🇷","MX":"🇲🇽","IN":"🇮🇳",
+ "AE":"🇦🇪","IL":"🇮🇱","ZA":"🇿🇦","UA":"🇺🇦","KZ":"🇰🇿","GE":"🇬🇪","AM":"🇦🇲","BY":"🇧🇾"
+}
+NAMES = {
+ "reality": "REALITY-Vision", "hy2": "Hysteria2", "xhttp": "XHTTP",
+ "vlessws": "VLESS-WebSocket", "trojan": "Trojan-gRPC",
+ "vmess": "VMess-WebSocket", "ss": "Shadowsocks", "tuic": "TUIC"
+}
+NGINX_PROTOS = {"xhttp", "vlessws", "trojan", "vmess"}
+DIRECT_FW = {"reality": "tcp", "hy2": "udp", "tuic": "udp", "ss": "both"}
+
+state = {}
+if os.path.exists(state_path):
+    try:
+        state = json.load(open(state_path, encoding="utf-8"))
+    except Exception:
+        state = {}
+omega = state.get("omega") or {}
+if not omega:
+    omega = {
+        "uuid": os.urandom(16).hex(),
+        "pass": os.urandom(8).hex(),
+        "subId": os.urandom(8).hex(),
+        "rprivate": "", "rpub": "", "rsk": os.urandom(4).hex()
+    }
+    if os.path.exists(xray_bin):
+        try:
+            kp = subprocess.check_output([xray_bin, "x25519"], stderr=subprocess.DEVNULL, timeout=5).decode("utf-8", "replace")
+            for line in kp.splitlines():
+                low = line.lower()
+                if "private" in low:
+                    omega["rprivate"] = line.split(":")[-1].strip().split()[-1]
+                elif "public" in low or "password" in low:
+                    omega["rpub"] = line.split(":")[-1].strip().split()[-1]
+        except Exception:
+            pass
+    state["omega"] = omega
+
+ports = state.setdefault("ports", {})
+paths = state.setdefault("paths", {})
+used = set()
+for x in reserved.split(","):
+    if x.strip().isdigit():
+        used.add(int(x.strip()))
+for v in ports.values():
+    used.add(int(v))
+
+def pick_port():
+    for _ in range(500):
+        p = random.randint(10000, 60000)
+        if p in used:
+            continue
+        try:
+            s = socket.socket()
+            s.bind(("0.0.0.0", p))
+            s.close()
+        except OSError:
+            continue
+        used.add(p)
+        return p
+    raise RuntimeError("no free port")
+
+def get_port(key):
+    if key not in ports or not str(ports[key]).isdigit():
+        ports[key] = pick_port()
+    return int(ports[key])
+
+def get_path(key, proto):
+    if key not in paths:
+        if proto == "trojan":
+            paths[key] = os.urandom(4).hex()
+        else:
+            paths[key] = "/" + os.urandom(5).hex()
+    return paths[key]
+
+def esc(v):
+    return str(v).replace("'", "''")
+
+con = sqlite3.connect(db)
+cur = con.cursor()
+cur.execute("CREATE TABLE IF NOT EXISTS inbounds (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER DEFAULT 1, up INTEGER DEFAULT 0, down INTEGER DEFAULT 0, total INTEGER DEFAULT 0, remark TEXT, enable INTEGER DEFAULT 1, expiry_time INTEGER DEFAULT 0, listen TEXT DEFAULT '', port INTEGER, protocol TEXT, settings TEXT, stream_settings TEXT, tag TEXT DEFAULT '', sniffing TEXT DEFAULT '{}', allocate TEXT DEFAULT '{}')")
+cur.execute("DELETE FROM inbounds WHERE tag LIKE 'ludi-c-%'")
+
+try:
+    lines = [l.strip() for l in open(exits_conf, encoding="utf-8") if l.strip()]
+except FileNotFoundError:
+    lines = []
+
+locations = []
+fw_lines = []
+count = 0
+for line in lines:
+    parts = line.split("|")
+    if len(parts) < 14 or parts[11] != "1":
+        continue
+    eid, country, label, host, _su, _sp, svc_port, _sproto, svc_secret, _combo, _pp, _en, _entry, protocols = parts[:14]
+    chosen = [x for x in protocols.split(",") if x in PROTOS] if protocols != "all" else PROTOS
+    flag = FLAGS.get(country, "")
+    prefix = (flag + " " if flag else ("[" + country + "] " if country else ""))
+    if label and label.upper() != country.upper():
+        prefix += label + " "
+
+    for pr in chosen:
+        key = eid + ":" + pr
+        port = get_port(key)
+        tag = "ludi-c-" + eid + "-" + pr
+        remark = prefix + NAMES[pr]
+        listen = "127.0.0.1" if pr in NGINX_PROTOS else ""
+        ext = json.dumps([{"forceTls": "tls", "dest": pub_host, "port": 443, "remarks": ""}], separators=(",", ":"))
+        uuid = omega["uuid"]; pwd = omega["pass"]; sub = omega["subId"]
+        email = "omega"
+        if pr == "reality":
+            proto = "vless"
+            settings = {"clients": [{"id": uuid, "flow": "xtls-rprx-vision", "email": email, "subId": sub, "enable": True}], "decryption": "none", "fallbacks": []}
+            stream = {"network": "tcp", "security": "reality", "realitySettings": {"show": False, "xver": 0,
+                "dest": "dl.google.com:443", "target": "dl.google.com:443", "serverNames": ["dl.google.com"],
+                "privateKey": omega["rprivate"], "publicKey": omega["rpub"],
+                "settings": {"publicKey": omega["rpub"], "fingerprint": "chrome", "serverName": "", "spiderX": "/"},
+                "minClient": "", "maxClient": "", "maxTimediff": 0, "shortIds": [omega["rsk"]]},
+                "tcpSettings": {"acceptProxyProtocol": False, "header": {"type": "none"}}}
+        elif pr == "hy2":
+            proto = "hysteria"
+            settings = {"version": 2, "clients": [{"email": email, "auth": pwd, "subId": sub, "enable": True}]}
+            stream = {"network": "hysteria", "security": "tls", "tlsSettings": {"serverName": pub_host,
+                "minVersion": "1.2", "maxVersion": "1.3", "certificates": [{"certificateFile": cert, "keyFile": key}],
+                "alpn": ["h3"]}, "hysteriaSettings": {"version": 2}}
+        elif pr == "xhttp":
+            proto = "vless"
+            p = get_path(key, pr)
+            settings = {"clients": [{"id": uuid, "email": email, "subId": sub, "enable": True}], "decryption": "none"}
+            stream = {"network": "xhttp", "security": "none", "externalProxy": json.loads(ext),
+                      "xhttpSettings": {"path": p, "host": "", "headers": {}}}
+            locations.append("location %s { grpc_pass grpc://127.0.0.1:%d; grpc_set_header Host $host; grpc_read_timeout 300s; grpc_send_timeout 300s; client_body_timeout 300s; }" % (p, port))
+        elif pr == "vlessws":
+            proto = "vless"
+            p = get_path(key, pr)
+            settings = {"clients": [{"id": uuid, "email": email, "subId": sub, "enable": True}], "decryption": "none"}
+            stream = {"network": "ws", "security": "none", "externalProxy": json.loads(ext),
+                      "wsSettings": {"path": p, "headers": {}}}
+            locations.append("location %s { proxy_pass http://127.0.0.1:%d; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection \"upgrade\"; proxy_set_header Host $host; proxy_read_timeout 86400; }" % (p, port))
+        elif pr == "trojan":
+            proto = "trojan"
+            p = "/" + get_path(key, pr) + "/"
+            settings = {"clients": [{"password": pwd, "email": email, "subId": sub, "enable": True}], "fallbacks": []}
+            stream = {"network": "grpc", "security": "none", "externalProxy": json.loads(ext),
+                      "grpcSettings": {"serviceName": get_path(key, pr), "multiMode": False}}
+            locations.append("location %s { grpc_pass grpc://127.0.0.1:%d; grpc_set_header Host $host; }" % (p, port))
+        elif pr == "vmess":
+            proto = "vmess"
+            p = get_path(key, pr)
+            settings = {"clients": [{"id": uuid, "email": email, "subId": sub, "enable": True}]}
+            stream = {"network": "ws", "security": "none", "externalProxy": json.loads(ext),
+                      "wsSettings": {"path": p, "headers": {}}}
+            locations.append("location %s { proxy_pass http://127.0.0.1:%d; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection \"upgrade\"; proxy_set_header Host $host; proxy_read_timeout 86400; }" % (p, port))
+        elif pr == "ss":
+            proto = "shadowsocks"
+            settings = {"method": "chacha20-ietf-poly1305", "password": pwd, "network": "tcp,udp",
+                        "clients": [{"email": email, "password": pwd, "method": "chacha20-ietf-poly1305", "subId": sub, "enable": True}]}
+            stream = {"network": "tcp", "security": "none"}
+        elif pr == "tuic":
+            proto = "tuic"
+            settings = {"server": {"certificate": cert, "private_key": key, "congestion_control": "bbr",
+                                   "alpn": ["h3"], "udp_relay_mode": "native", "zero_rtt_handshake": False,
+                                   "log_level": "warn", "sni": pub_host},
+                        "clients": [{"uuid": uuid, "id": "", "password": pwd, "email": email, "subId": sub, "enable": True}]}
+            stream = {}
+        else:
+            continue
+
+        sniff = json.dumps({"enabled": True, "destOverride": ["http", "tls", "quic"], "metadataOnly": False, "routeOnly": False}, separators=(",", ":"))
+        cur.execute("INSERT INTO inbounds (user_id, remark, enable, listen, port, protocol, settings, stream_settings, tag, sniffing) VALUES (1, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+                    (remark, listen, port, proto, esc(json.dumps(settings, separators=(",", ":"))), esc(json.dumps(stream, separators=(",", ":"))), tag, esc(sniff)))
+        if pr in DIRECT_FW:
+            fw_lines.append("%d|%s" % (port, DIRECT_FW[pr]))
+        count += 1
+
+cur.execute("CREATE TABLE IF NOT EXISTS history_of_seeders (seeder_name TEXT)")
+cur.execute("DELETE FROM history_of_seeders WHERE seeder_name='ClientsTable'")
+con.commit()
+con.close()
+
+with open(nginx_loc, "w", encoding="utf-8") as f:
+    f.write("\n".join(locations) + ("\n" if locations else ""))
+with open(ufw_conf, "w", encoding="utf-8") as f:
+    f.write("\n".join(fw_lines) + ("\n" if fw_lines else ""))
+with open(state_path, "w", encoding="utf-8") as f:
+    json.dump(state, f, ensure_ascii=False, indent=2)
+os.chmod(state_path, 0o600)
+os.chmod(nginx_loc, 0o644)
+print("CASCADE_INBOUNDS_OK:%d" % count)
+PY
+    systemctl start x-ui >/dev/null 2>&1 || true
+    sleep 2
+}
+
+cascade_ufw_remove_exit() {
+    local eid="$1" state_file="$CASCADE_DIR/state.json" p
+    [[ -f "$state_file" ]] || return 0
+    while read -r p; do
+        [[ "$p" =~ ^[0-9]+$ ]] || continue
+        ufw delete allow "${p}/tcp" >/dev/null 2>&1 || true
+        ufw delete allow "${p}/udp" >/dev/null 2>&1 || true
+    done < <(python3 - "$state_file" "$eid" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1], encoding="utf-8"))
+eid = sys.argv[2]
+for k, v in st.get("ports", {}).items():
+    if k.startswith(eid + ":"):
+        print(v)
+PY
+)
 }
 
 cascade_cli() {
@@ -2349,11 +2711,11 @@ cascade_cli() {
             [[ -s "$CASCADE_STANDALONE_CONF" ]] && cat "$CASCADE_STANDALONE_CONF" || echo "  (пока нет)"
             ;;
         add-entry)
-            local eh eip
+            local eh eip eid
             eh=$(ask "Хост/имя нового RU-входа: " "")
             eip=$(ask "Публичный IP нового RU-входа: " "")
             [[ -z "$eh" || -z "$eip" ]] && { err "Нужны хост и IP"; return 1; }
-            local eid="ru$(echo "$eip" | tr -cd '0-9' | cut -c1-6)"
+            eid="ru$(echo "$eip" | tr -cd '0-9' | cut -c1-6)"
             if ! grep -qF "|${eip}|" "$CASCADE_ENTRIES_CONF"; then
                 echo "${eid}|${eh}|${eip}|$(date +%Y-%m-%d)" >> "$CASCADE_ENTRIES_CONF"
                 info "RU-вход ${eid} (${eip}) зарегистрирован в реестре"
@@ -2361,9 +2723,81 @@ cascade_cli() {
                 info "Этот RU-вход уже есть в реестре"
             fi
             ;;
-        add|remove|sync|restrict)
-            warn "Команда '${cmd}' будет доступна после следующего этапа"
-            return 0 ;;
+        add)
+            local host ssh_port ssh_user pass combo admin_ip cc flag label eid id
+            local answers_file svc_info svc_port svc_uuid protocols panel_port
+            host=$(ask "IP или домен EU-сервера: " "")
+            [[ -z "$host" ]] && { err "Хост не указан"; return 1; }
+            ssh_port=$(ask "SSH порт [22]: " "22")
+            ssh_user=$(ask "SSH пользователь [root]: " "root")
+            printf 'Пароль %s@%s (для однократного копирования ключа): ' "$ssh_user" "$host" >&2
+            read -rs pass || pass=""
+            echo "" >&2
+            combo=$(ask "Состав на EU [1-7, по умолчанию 4]: " "4")
+            cascade_combo_has_xui "$combo" || info "Состав без 3x-ui не сможет быть каскадным выходом"
+            admin_ip=$(ask "Ваш IP для доступа к панели EU (пусто = только с RU): " "")
+            cascade_bootstrap_key "$host" "$ssh_port" "$ssh_user" "$pass" || { err "Не удалось скопировать SSH-ключ на ${host}"; return 1; }
+            cascade_ssh "$host" "$ssh_port" "$ssh_user" "" "true" || { err "SSH недоступен: ${host}"; return 1; }
+            cc=$(cascade_ssh "$host" "$ssh_port" "$ssh_user" "" \
+                "curl -fsS --max-time 6 https://ipwho.is/\$(curl -fsS --max-time 6 https://api.ipify.org) 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin).get(\"country_code\",\"\"))' 2>/dev/null || true" 2>/dev/null | tr -d '[:space:]' || true)
+            [[ "$cc" =~ ^[A-Z]{2}$ ]] || cc="EU"
+            flag=$(cascade_flag "$cc")
+            id=$(cascade_next_id "$cc")
+            label="${cc}-${id#${cc,,}}"
+            answers_file=$(mktemp /tmp/ludi-eu-answers.XXXXXX)
+            cascade_eu_answers "$combo" > "$answers_file"
+            if ! cascade_combo_has_xui "$combo"; then
+                info "EU ${host} (${flag} ${label}) будет отдельным сервером без каскада (в составе нет 3x-ui)"
+                cascade_ensure_eu_install "$host" "$ssh_port" "$ssh_user" "$combo" "$answers_file" || { rm -f "$answers_file"; return 1; }
+                echo "${id}|${cc}|${label}|${host}|${combo}|${LUDI_ENTRY_ID}" >> "$CASCADE_STANDALONE_CONF"
+                rm -f "$answers_file"
+                info "Отдельный сервер добавлен. Каскадные выходы не изменены."
+                return 0
+            fi
+            cascade_ensure_eu_install "$host" "$ssh_port" "$ssh_user" "$combo" "$answers_file" || { rm -f "$answers_file"; return 1; }
+            rm -f "$answers_file"
+            cascade_ssh "$host" "$ssh_port" "$ssh_user" "" "test -f /etc/x-ui/x-ui.db" || { err "3x-ui не найден на ${host}"; return 1; }
+            protocols=$(ask "Протоколы для этого выхода (all или список через запятую: reality,hy2,xhttp,vlessws,trojan,vmess,ss,tuic) [all]: " "all")
+            svc_info=$(cascade_eu_add_service_inbound "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "ludi-cascade-${LUDI_ENTRY_ID}") || { err "Не удалось создать служебный inbound на ${host}"; return 1; }
+            svc_port="${svc_info%%|*}"; svc_uuid="${svc_info##*|}"
+            panel_port=$(cascade_ssh "$host" "$ssh_port" "$ssh_user" "" "sqlite3 /etc/x-ui/x-ui.db \"SELECT value FROM settings WHERE key='webPort' LIMIT 1;\" 2>/dev/null | tr -dc '0-9'" 2>/dev/null || true)
+            cascade_eu_restrict_panel "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "$admin_ip" "$panel_port"
+            echo "${id}|${cc}|${label}|${host}|${ssh_user}|${ssh_port}|${svc_port}|vless|${svc_uuid}|$(cascade_combo_label "$combo")|${panel_port}|1|${LUDI_ENTRY_ID}|${protocols}" >> "$CASCADE_EXITS_CONF"
+            info "Выход ${flag} ${label} (${host}) добавлен, служебный порт ${svc_port}"
+            cascade_rebuild_master || return 1
+            ;;
+        remove)
+            local eid="$1" line="" confirm
+            [[ -z "$eid" ]] && { err "Укажите id выхода (см. ludi --cascade list)"; return 1; }
+            line=$(grep -E "^${eid}\|" "$CASCADE_EXITS_CONF" 2>/dev/null | head -1 || true)
+            [[ -z "$line" ]] && { err "Выход ${eid} не найден"; return 1; }
+            confirm=$(ask "Удалить выход ${eid}? [y/N]: " "n")
+            [[ "${confirm,,}" =~ ^(y|yes|д|да)$ ]] || { info "Отменено"; return 0; }
+            local host ssh_port ssh_user svc_port entry_id
+            IFS='|' read -r _id _cc _label host ssh_user ssh_port svc_port _sp _sec _combo _pp _en entry_id _protos <<< "$line"
+            cascade_ufw_remove_exit "$eid"
+            grep -vE "^${eid}\|" "$CASCADE_EXITS_CONF" > "${CASCADE_EXITS_CONF}.tmp" 2>/dev/null || true
+            mv -f "${CASCADE_EXITS_CONF}.tmp" "$CASCADE_EXITS_CONF" 2>/dev/null || true
+            confirm=$(ask "Удалить служебный inbound на EU ${host}? [Y/n]: " "y")
+            if [[ "${confirm,,}" =~ ^(y|yes|д|да|)$ ]]; then
+                cascade_eu_del_service_inbound "$host" "$ssh_port" "$ssh_user" "$svc_port" "ludi-cascade-${entry_id:-${LUDI_ENTRY_ID}}" "$(get_ip)" || true
+            fi
+            info "Выход ${eid} удалён"
+            cascade_rebuild_master || return 1
+            ;;
+        sync)
+            info "Синхронизация выходов по SSH..."
+            cascade_rebuild_master
+            ;;
+        restrict)
+            local line host ssh_port ssh_user panel_port
+            while IFS='|' read -r _id _cc _label host ssh_user ssh_port _svc _sp _sec _combo panel_port _en _entry _protos; do
+                [[ -z "$host" ]] && continue
+                cascade_ssh "$host" "$ssh_port" "$ssh_user" "" "true" >/dev/null 2>&1 || { warn "SSH недоступен: ${host}"; continue; }
+                cascade_eu_restrict_panel "$host" "$ssh_port" "$ssh_user" "$(get_ip)" "" "$panel_port"
+                info "Правила обновлены: ${host}"
+            done < "$CASCADE_EXITS_CONF"
+            ;;
         *)
             err "Неизвестная каскадная команда: ${cmd}"
             echo "Доступно: add, remove, sync, list, restrict, add-entry"
@@ -2442,7 +2876,7 @@ main() {
     choose_install_mode
     reserve_port_plan
 
-    if [[ "$INSTALL_3XUI" -eq 1 ]]; then
+    if [[ "$INSTALL_3XUI" -eq 1 && "$INSTALL_CASCADE" -ne 1 ]]; then
     # Роль панели: спрашиваем сразу, до установки (влияет на создание API-токена ниже)
     local role_in
     role_in=$(ask "Эта панель будет основной (master) или узлом (node) другой панели? [master]: " "master")
@@ -2463,9 +2897,15 @@ main() {
         setup_panel
         configure_nginx
         setup_ssl
-        configure_protocols
-        configure_routing_block_ads
-        configure_subscription
+        if [[ "$INSTALL_CASCADE" -eq 1 ]]; then
+            cascade_load_entry
+            configure_routing_block_ads
+            cascade_rebuild_master
+        else
+            configure_protocols
+            configure_routing_block_ads
+            configure_subscription
+        fi
         install_fail2ban
         configure_panel_role
     fi
