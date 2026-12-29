@@ -41,11 +41,16 @@ show_start() {
 # legacy INSTALL_MODE и AUTO_ANSWERS (первый ответ очереди).
 apply_install_flags() {
     INSTALL_3XUI="$1"; INSTALL_OLCRTC="$2"; INSTALL_MTPROTO="$3"
+    INSTALL_CASCADE="${4:-0}"
     local label=""
-    [[ "$INSTALL_3XUI" -eq 1 ]] && label+="3x-ui"
-    [[ "$INSTALL_OLCRTC" -eq 1 ]] && label+="${label:+ + }olcRTC"
-    [[ "$INSTALL_MTPROTO" -eq 1 ]] && label+="${label:+ + }MTProto (MEKO)"
-    [[ -z "$label" ]] && label="ничего"
+    if [[ "$INSTALL_CASCADE" -eq 1 ]]; then
+        label="LUDI каскад-мастер (RU-вход → EU-выходы)"
+    else
+        [[ "$INSTALL_3XUI" -eq 1 ]] && label+="3x-ui"
+        [[ "$INSTALL_OLCRTC" -eq 1 ]] && label+="${label:+ + }olcRTC"
+        [[ "$INSTALL_MTPROTO" -eq 1 ]] && label+="${label:+ + }MTProto (MEKO)"
+        [[ -z "$label" ]] && label="ничего"
+    fi
     INSTALL_MODE="$label"
     info "Выбран состав установки: ${label}"
 }
@@ -62,13 +67,19 @@ parse_install_choice() {
         5|olcrtc|olc|olconnect)                 apply_install_flags 0 1 0 ;;
         6|olcrtc+meko|olcrtc+mtproto)           apply_install_flags 0 1 1 ;;
         7|meko|mtproto)                         apply_install_flags 0 0 1 ;;
+        8|cascade|cascade-master|master|ru)     apply_install_flags 1 0 0 1 ;;
         0|none|exit|quit)                       info "Установка отменена"; exit 0 ;;
         *) return 1 ;;
     esac
 }
 
 choose_install_mode() {
-    local ans norm
+    local ans norm def="4" ccode=""
+    # Явный флаг каскада имеет приоритет.
+    if [[ "$(echo "${INSTALL_CASCADE:-0}" | tr '[:upper:]' '[:lower:]')" =~ ^(1|y|yes|true|on)$ ]]; then
+        apply_install_flags 1 0 0 1
+        return 0
+    fi
     # Явные флаги компонентов имеют приоритет (non-empty = задано пользователем/окружением).
     if [[ -n "${INSTALL_3XUI:-}${INSTALL_OLCRTC:-}${INSTALL_MTPROTO:-}" ]]; then
         INSTALL_3XUI="${INSTALL_3XUI:-0}"
@@ -85,19 +96,22 @@ choose_install_mode() {
         return 0
     fi
 
+    ccode=$(get_geo_country)
+    [[ "$ccode" == "RU" ]] && def="8"
     echo -e "${C}Что установить? (доступны все комбинации компонентов)${NC}"
     echo "  1) 3x-ui"
     echo "  2) 3x-ui + MTProto (MEKO)"
     echo "  3) 3x-ui + OlConnect_manager (olcRTC)"
-    echo "  4) 3x-ui + OlConnect_manager (olcRTC) + MTProto (MEKO) [по умолчанию]"
+    echo "  4) 3x-ui + OlConnect_manager (olcRTC) + MTProto (MEKO)${def:+ $([[ "$def" == 4 ]] && echo '[по умолчанию]')}"
     echo "  5) только OlConnect_manager (olcRTC)"
     echo "  6) OlConnect_manager (olcRTC) + MTProto (MEKO)"
     echo "  7) только MTProto (MEKO)"
+    echo "  8) LUDI каскад-мастер (RU-вход → EU-выходы)$([[ "$def" == 8 ]] && echo ' [по умолчанию]')"
     echo "  0) отмена"
-    ans=$(ask "Выбор [1-7, по умолчанию 4]: " "4")
+    ans=$(ask "Выбор [1-8, по умолчанию ${def}]: " "$def")
     until parse_install_choice "$ans"; do
         warn "Неизвестный выбор: ${ans}"
-        ans=$(ask "Выбор [1-7, по умолчанию 4]: " "4")
+        ans=$(ask "Выбор [1-8, по умолчанию ${def}]: " "$def")
     done
 }
 
@@ -162,6 +176,14 @@ INSTALL_MODE="${INSTALL_MODE:-}"
 INSTALL_3XUI="${INSTALL_3XUI:-}"
 INSTALL_OLCRTC="${INSTALL_OLCRTC:-}"
 INSTALL_MTPROTO="${INSTALL_MTPROTO:-}"
+INSTALL_CASCADE="${INSTALL_CASCADE:-0}"
+# Каскад: RU = мастер-вход, EU = выходы; состояние и ключи хранятся под /etc/ludi/cascade.
+CASCADE_DIR="/etc/ludi/cascade"
+CASCADE_EXITS_CONF="${CASCADE_DIR}/exits.conf"
+CASCADE_ENTRIES_CONF="${CASCADE_DIR}/entries.conf"
+CASCADE_STANDALONE_CONF="${CASCADE_DIR}/standalone.conf"
+CASCADE_KEY="${CASCADE_DIR}/id_ed25519"
+LUDI_ENTRY_ID=""
 OLCRTC_SETUP_URL="https://raw.githubusercontent.com/Oleglog/OlConnect_manager/master/server-install/olcrtc-setup.sh"
 OLCRTC_ADMIN_PORT_DETECTED=""
 OLCRTC_SUB_PORT_DETECTED=""
@@ -311,6 +333,22 @@ pick_free_port() {
         fi
     done
     return 1
+}
+
+# Определение страны сервера по публичному IP (несколько независимых источников).
+# Переопределяется переменной LUDI_COUNTRY.
+get_geo_country() {
+    local ip="${1:-}" c=""
+    [[ -n "${LUDI_COUNTRY:-}" ]] && { echo "$LUDI_COUNTRY"; return 0; }
+    [[ -z "$ip" ]] && ip=$(get_ip)
+    [[ -z "$ip" ]] && return 0
+    c=$(curl -fsS --max-time 6 "https://ipwho.is/${ip}" 2>/dev/null \
+        | python3 -c 'import sys,json; print(json.load(sys.stdin).get("country_code",""))' 2>/dev/null || true)
+    [[ "$c" =~ ^[A-Z]{2}$ ]] || c=$(curl -fsS --max-time 6 "https://ipapi.co/${ip}/country/" 2>/dev/null | tr -d '[:space:]' || true)
+    [[ "$c" =~ ^[A-Z]{2}$ ]] || c=$(curl -fsS --max-time 6 "https://ipinfo.io/${ip}/country" 2>/dev/null | tr -d '[:space:]' || true)
+    [[ "$c" =~ ^[A-Z]{2}$ ]] || c=""
+    LUDI_COUNTRY="$c"
+    echo "$c"
 }
 
 get_country_code() {
@@ -2052,6 +2090,7 @@ show_help() {
     echo ""
     echo "  (без аргументов)    установка / повторная настройка компонентов"
     echo "  --show, show        вывести итоговую сводку (пароли, ссылки, QR)"
+    echo "  --cascade <cmd>     управление каскадом (add|remove|sync|list|restrict|add-entry)"
     echo "  --uninstall         удалить установленные компоненты"
     echo "  --help              эта справка"
     echo ""
@@ -2099,6 +2138,21 @@ ENVEOF
     chmod 600 "$LUDI_STATE_ENV" >/dev/null 2>&1 || true
 }
 
+# ── Каскад RU → EU: CLI (реализация в следующих шагах) ─────────────────────
+cascade_cli() {
+    check_root
+    local cmd="${1:-list}"
+    case "$cmd" in
+        add|remove|sync|list|restrict|add-entry)
+            warn "Каскадная команда '${cmd}' ещё реализуется"
+            return 0 ;;
+        *)
+            err "Неизвестная каскадная команда: ${cmd}"
+            echo "Доступно: add, remove, sync, list, restrict, add-entry"
+            return 1 ;;
+    esac
+}
+
 # ── Main ───────────────────────────────────────────────────────────────────
 main() {
     case "${1:-}" in
@@ -2109,6 +2163,10 @@ main() {
         --help|-h|help)
             show_help
             exit 0
+            ;;
+        --cascade|cascade)
+            cascade_cli "${@:2}"
+            exit $?
             ;;
         --uninstall|uninstall)
             : ;;
@@ -2193,7 +2251,7 @@ main() {
         install_fail2ban
         configure_panel_role
     fi
-    if [[ "$INSTALL_OLCRTC" -eq 1 ]]; then
+    if [[ "$INSTALL_OLCRTC" -eq 1 && "$INSTALL_CASCADE" -ne 1 ]]; then
         install_olcrtc || exit 1
     fi
     save_installer() {
@@ -2219,7 +2277,7 @@ CMD
     }
     save_installer
     write_nginx_config
-    if [[ "$INSTALL_MTPROTO" -eq 1 ]]; then
+    if [[ "$INSTALL_MTPROTO" -eq 1 && "$INSTALL_CASCADE" -ne 1 ]]; then
         install_mtproto_meko || true
         install_telemt_panel || true
     fi
